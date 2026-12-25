@@ -39,7 +39,7 @@ object KzHttpDataSource {
                 .setUserAgent(userAgent)
                 // v3.8.5 : Timeouts adaptés aux gros flux 4K VOD (fichiers volumineux sur CDN/disques distants)
                 .setConnectTimeoutMs(15000)
-                .setReadTimeoutMs(25000)
+                .setReadTimeoutMs(30000)
             if (headers.isNotEmpty()) {
                 try { f.setDefaultRequestProperties(headers) } catch (e: Throwable) {}
             }
@@ -69,18 +69,20 @@ object KzHttpDataSource {
                 .dns(DohDns)
                 .followRedirects(true)
                 .followSslRedirects(true)
+                .retryOnConnectionFailure(true)
                 .protocols(listOf(Protocol.HTTP_1_1))
-                .connectTimeout(20, TimeUnit.SECONDS)
-                .readTimeout(60, TimeUnit.SECONDS)
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(30, TimeUnit.SECONDS)
                 .build()
         } catch (_: Exception) {
             OkHttpClient.Builder()
                 .dns(DohDns)
                 .followRedirects(true)
                 .followSslRedirects(true)
+                .retryOnConnectionFailure(true)
                 .protocols(listOf(Protocol.HTTP_1_1))
-                .connectTimeout(20, TimeUnit.SECONDS)
-                .readTimeout(60, TimeUnit.SECONDS)
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(30, TimeUnit.SECONDS)
                 .build()
         }
     }

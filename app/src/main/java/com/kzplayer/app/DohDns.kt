@@ -24,8 +24,8 @@ import java.util.concurrent.TimeUnit
 //
 // Quand un DNS est choisi (Cloudflare/Google/Quad9/AdGuard/personnalise) :
 // - envoie une requete DNS binaire au serveur DoH via HTTPS POST
-// - parse la reponse et retourne les IP
-// - cache 5 minutes pour eviter de spammer le serveur DoH
+// - priorise IPv4 (TYPE_A) et n'utilise IPv6 (TYPE_AAAA) qu'en secours
+// - cache 5 minutes avec conservation de l'ancienne IP valide (stale cache) si le refresh echoue
 // - fallback sur DNS systeme si la requete DoH echoue (ne casse jamais le reseau)
 //
 // N'utilise JAMAIS DoH pour resoudre le hostname du serveur DoH lui-meme
@@ -76,19 +76,31 @@ object DohDns : okhttp3.Dns {
         }
 
         val now = System.currentTimeMillis()
-        cache[hostname]?.let { if (it.first > now) return it.second }
+        val cached = cache[hostname]
+        if (cached != null && cached.first > now) {
+            return cached.second
+        }
 
-        val ips = mutableListOf<InetAddress>()
+        val ipv4 = mutableListOf<InetAddress>()
+        val ipv6 = mutableListOf<InetAddress>()
         try {
-            for (qtype in intArrayOf(TYPE_A, TYPE_AAAA)) {
-                try { ips.addAll(query(hostname, qtype, endpoint)) } catch (_: Exception) {}
+            try { ipv4.addAll(query(hostname, TYPE_A, endpoint)) } catch (_: Exception) {}
+            if (ipv4.isEmpty()) {
+                try { ipv6.addAll(query(hostname, TYPE_AAAA, endpoint)) } catch (_: Exception) {}
             }
         } catch (_: Exception) { /* on tombe dans le fallback ci-dessous */ }
 
+        val ips = if (ipv4.isNotEmpty()) ipv4 else ipv6
         if (ips.isNotEmpty()) {
             cache[hostname] = (now + CACHE_TTL_MS) to ips
             return ips
         }
+
+        // Si le refresh echoue au bout de 5 min, on reutilise l'ancienne IP valide au lieu de couper.
+        if (cached != null && cached.second.isNotEmpty()) {
+            return cached.second
+        }
+
         // Fallback : DNS systeme si DoH echoue -> l'app continue de fonctionner.
         return try { okhttp3.Dns.SYSTEM.lookup(hostname) } catch (e: Exception) { throw e }
     }

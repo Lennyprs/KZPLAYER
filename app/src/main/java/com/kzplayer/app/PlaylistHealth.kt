@@ -31,11 +31,10 @@ object PlaylistHealth {
 
     fun set(ctx: Context, id: String, status: String, message: String) {
         val safe = when (status) {
-            OK, EXPIRED, INACTIVE, UNKNOWN -> status
+            OK, EXPIRED, INACTIVE, DOWN, UNKNOWN -> status
             else -> UNKNOWN
         }
         try {
-            if (safe == UNKNOWN && PlaylistHealth.status(ctx, id) == OK) return
             prefs(ctx).edit()
                 .putString("s_" + id, safe)
                 .putString("m_" + id, message)
@@ -52,7 +51,7 @@ object PlaylistHealth {
 
     fun isProblem(ctx: Context, id: String): Boolean {
         val s = status(ctx, id)
-        return s == EXPIRED || s == INACTIVE
+        return s == EXPIRED || s == INACTIVE || s == DOWN
     }
 
     fun label(ctx: Context, id: String): String {
@@ -62,7 +61,8 @@ object PlaylistHealth {
             OK -> "Catalogue accessible au dernier chargement" + suffix
             EXPIRED -> "Liste expirée" + suffix
             INACTIVE -> "Liste inactive" + suffix
-            UNKNOWN, DOWN -> "Vérification en attente — accès à la liste autorisé"
+            DOWN -> "Liste inaccessible / hors ligne" + suffix
+            UNKNOWN -> "Statut indisponible (erreur réseau ou réponse vide)" + suffix
             else -> ""
         }
     }
