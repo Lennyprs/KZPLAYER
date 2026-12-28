@@ -16,20 +16,6 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 // v149 : resolveur DNS-over-HTTPS (RFC 8484, format binaire "wire").
-//
-// Implemente okhttp3.Dns pour etre branche directement sur les OkHttpClient de
-// l'app (Api.kt + lecteur ExoPlayer via KzHttpDataSource). En mode SYSTEM
-// (defaut) il delegue au resolveur DNS Android natif -> zero changement de
-// comportement pour les utilisateurs qui n'ont rien configure.
-//
-// Quand un DNS est choisi (Cloudflare/Google/Quad9/AdGuard/personnalise) :
-// - envoie une requete DNS binaire au serveur DoH via HTTPS POST
-// - priorise IPv4 (TYPE_A) et n'utilise IPv6 (TYPE_AAAA) qu'en secours
-// - cache 5 minutes avec conservation de l'ancienne IP valide (stale cache) si le refresh echoue
-// - fallback sur DNS systeme si la requete DoH echoue (ne casse jamais le reseau)
-//
-// N'utilise JAMAIS DoH pour resoudre le hostname du serveur DoH lui-meme
-// (sinon boucle infinie).
 object DohDns : okhttp3.Dns {
     @Volatile private var appContext: Context? = null
 
@@ -39,7 +25,6 @@ object DohDns : okhttp3.Dns {
     private const val TYPE_AAAA = 28
     private const val CLASS_IN = 1
 
-    // hostname -> (expireAt, ips)
     private val cache = ConcurrentHashMap<String, Pair<Long, List<InetAddress>>>()
 
     private val dohClient: OkHttpClient by lazy {
@@ -66,7 +51,6 @@ object DohDns : okhttp3.Dns {
             return okhttp3.Dns.SYSTEM.lookup(hostname)
         }
 
-        // Evite la recursion : le hostname du serveur DoH est resolu par le systeme.
         val dohHost = try { URI(endpoint).host?.lowercase() } catch (_: Exception) { null }
         if (dohHost != null && hostname.lowercase() == dohHost) {
             return okhttp3.Dns.SYSTEM.lookup(hostname)
@@ -85,7 +69,7 @@ object DohDns : okhttp3.Dns {
             if (ipv4.isEmpty()) {
                 try { ipv6.addAll(query(hostname, TYPE_AAAA, endpoint)) } catch (_: Exception) {}
             }
-        } catch (_: Exception) { /* on tombe dans le fallback ci-dessous */ }
+        } catch (_: Exception) {}
 
         val ips = if (ipv4.isNotEmpty()) ipv4 else ipv6
         if (ips.isNotEmpty()) {
@@ -93,12 +77,10 @@ object DohDns : okhttp3.Dns {
             return ips
         }
 
-        // Si le refresh echoue au bout de 5 min, on reutilise l'ancienne IP valide au lieu de couper.
         if (cached != null && cached.second.isNotEmpty()) {
             return cached.second
         }
 
-        // Fallback : DNS systeme si DoH echoue -> l'app continue de fonctionner.
         return try { okhttp3.Dns.SYSTEM.lookup(hostname) } catch (e: Exception) { throw e }
     }
 
@@ -120,12 +102,12 @@ object DohDns : okhttp3.Dns {
     private fun buildQueryPacket(hostname: String, qtype: Int): ByteArray {
         val buf = ByteArrayOutputStream()
         val dos = DataOutputStream(buf)
-        dos.writeShort(0)          // ID
-        dos.writeShort(0x0100)     // Flags: standard query, RD=1
-        dos.writeShort(1)          // QDCOUNT = 1
-        dos.writeShort(0)          // ANCOUNT
-        dos.writeShort(0)          // NSCOUNT
-        dos.writeShort(0)          // ARCOUNT
+        dos.writeShort(0)
+        dos.writeShort(0x0100)
+        dos.writeShort(1)
+        dos.writeShort(0)
+        dos.writeShort(0)
+        dos.writeShort(0)
         for (label in hostname.split('.')) {
             if (label.isEmpty()) continue
             val bytes = label.toByteArray(Charsets.UTF_8)
@@ -133,7 +115,7 @@ object DohDns : okhttp3.Dns {
             dos.writeByte(bytes.size)
             dos.write(bytes)
         }
-        dos.writeByte(0)           // root label
+        dos.writeByte(0)
         dos.writeShort(qtype)
         dos.writeShort(CLASS_IN)
         return buf.toByteArray()
@@ -141,12 +123,12 @@ object DohDns : okhttp3.Dns {
 
     private fun parseResponse(data: ByteArray, qtype: Int): List<InetAddress> {
         val dis = DataInputStream(ByteArrayInputStream(data))
-        dis.readShort() // ID
-        dis.readShort() // Flags
-        dis.readShort() // QDCOUNT
+        dis.readShort()
+        dis.readShort()
+        dis.readShort()
         val ancount = dis.readUnsignedShort()
-        dis.readShort() // NSCOUNT
-        dis.readShort() // ARCOUNT
+        dis.readShort()
+        dis.readShort()
 
         skipName(dis)
         dis.readShort()
@@ -156,8 +138,8 @@ object DohDns : okhttp3.Dns {
         repeat(ancount) {
             skipName(dis)
             val type = dis.readUnsignedShort()
-            dis.readShort() // class
-            dis.readInt()   // TTL
+            dis.readShort()
+            dis.readInt()
             val rdlength = dis.readUnsignedShort()
             if (type == qtype && (type == TYPE_A || type == TYPE_AAAA)) {
                 val rdata = ByteArray(rdlength)

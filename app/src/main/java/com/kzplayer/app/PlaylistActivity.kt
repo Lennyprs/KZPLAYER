@@ -98,7 +98,13 @@ class PlaylistActivity : BaseActivity() {
 
         lifecycleScope.launch {
             for (pl in Session.playlists) {
-                val (status, msg) = withContext(Dispatchers.IO) { Api.playlistHealth(pl) }
+                val (status, msg) = withContext(Dispatchers.IO) {
+                    try {
+                        Api.playlistHealth(pl)
+                    } catch (_: Exception) {
+                        Pair(PlaylistHealth.DOWN, "Erreur réseau / portail inaccessible")
+                    }
+                }
                 PlaylistHealth.set(this@PlaylistActivity, pl.id, status, msg)
                 val tv = statusViews[pl.id] ?: continue
                 tv.text = PlaylistHealth.label(this@PlaylistActivity, pl.id)

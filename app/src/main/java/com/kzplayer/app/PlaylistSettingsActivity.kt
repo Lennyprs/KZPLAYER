@@ -14,11 +14,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-// Sous-menu Parametres : choix de la liste de lecture (serveur actif). Marche sur les 2 themes.
 class PlaylistSettingsActivity : BaseActivity() {
 
-    // v393 : signature de la liste actuellement affichee (ids + id de la liste active).
-    // Sert a eviter les renderPlaylists() inutiles dans onResume() qui remontent le focus.
     private var renderedSignature: String = ""
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -50,8 +47,6 @@ class PlaylistSettingsActivity : BaseActivity() {
         }
     }
 
-    // Reverifie chaque liste sequentiellement (evite de perturber les portails avec des appels concurrents)
-    // et met a jour le statut en place sans faire sauter le focus.
     private fun refreshAllHealth() {
         val list = Session.playlists.toList()
         if (list.isEmpty()) return
@@ -70,7 +65,6 @@ class PlaylistSettingsActivity : BaseActivity() {
         }
     }
 
-    // v393 : effet de focus DOUX pour les lignes pleine largeur.
     private fun applySoftFocus(v: View) {
         v.isFocusable = true
         v.isClickable = true
@@ -83,7 +77,6 @@ class PlaylistSettingsActivity : BaseActivity() {
         }
     }
 
-    // v393 : signature stable de l etat visible pour eviter les rebuild inutiles.
     private fun computeSignature(): String {
         val cur = Session.current?.id ?: ""
         val ids = Session.playlists.joinToString("|") {
@@ -92,10 +85,8 @@ class PlaylistSettingsActivity : BaseActivity() {
         return "cur=$cur;" + ids
     }
 
-    // Construit la liste cliquable des serveurs. La liste active est marquee d'un point.
     private fun renderPlaylists() {
         val container = findViewById<LinearLayout>(R.id.playlistContainer) ?: return
-
         val prevFocusTag = (currentFocus?.tag as? String)
 
         container.removeAllViews()
@@ -105,7 +96,6 @@ class PlaylistSettingsActivity : BaseActivity() {
         val pad = (16 * d).toInt()
         val mb = (10 * d).toInt()
 
-        // v391 : ajout manuel d une liste de lecture depuis l application.
         val addBtn = TextView(this)
         addBtn.text = "+   Ajouter une liste de lecture"
         addBtn.setTextColor(ContextCompat.getColor(this, R.color.text))
@@ -157,7 +147,6 @@ class PlaylistSettingsActivity : BaseActivity() {
             sub.textSize = 12f
             row.addView(sub)
 
-            // v418 : etat de la liste (active / expiree / hors ligne).
             val healthTxt = PlaylistHealth.label(this, pl.id)
             val stTv = TextView(this)
             stTv.tag = "__health__"
