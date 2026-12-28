@@ -1,0 +1,147 @@
+name: Build KZ Player APK (signed)
+
+# Se lance a la main (bouton "Run workflow") ou a chaque push sur main.
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout du code
+        uses: actions/checkout@v4
+
+      # v392 : GitHub Actions ne supporte pas l arithmetique dans les expressions
+      # ${{ ... }}. On calcule VERSION_CODE = run_number + 400 dans un step shell
+      # et on l expose via $GITHUB_ENV pour les steps suivants (build + release).
+      - name: Calculer une version Android superieure a la derniere release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VC=$(python3 tools/release/next_official_version.py)
+          VN=$(sed -n 's/.*versionName "\([0-9.]*\)".*/\1/p' app/build.gradle | head -n1)
+          test -n "$VN"
+          echo "VERSION_CODE=$VC" >> $GITHUB_ENV
+          echo "VERSION_TAG=v$VC" >> $GITHUB_ENV
+          echo "VERSION_NAME=$VN" >> $GITHUB_ENV
+          echo "Version calculee : versionName=$VN versionCode=$VC tag=v$VC"
+
+      - name: Installer Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # v399 : ne plus utiliser ancienne action de configuration Android. Depuis le passage
+      # des runners GitHub a Node 24, cette action remplace sdkmanager puis reste
+      # bloquee sur les anciennes licences Google TV/XR en mode interactif.
+      # ubuntu-latest contient deja le SDK : on accepte les licences sans interaction
+      # et on installe uniquement les composants reellement utilises (compileSdk 35).
+      - name: Préparer le SDK Android 34
+        shell: bash
+        run: |
+          SDKMANAGER="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER=$(command -v sdkmanager)
+          fi
+          echo "sdkmanager: $SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" "platform-tools" "platforms;android-35" "build-tools;34.0.0"
+
+      - name: Generer le wrapper Gradle si absent
+        run: |
+          if [ ! -f "./gradlew" ] || [ ! -f "gradle/wrapper/gradle-wrapper.jar" ]; then
+            echo "Wrapper absent ou incomplet -> generation dans un build isole (n'analyse PAS le projet Android)"
+            WRAPGEN="$RUNNER_TEMP/wrapgen"
+            mkdir -p "$WRAPGEN"
+            # Gradle 9+ exige un settings.gradle pour reconnaitre un build : on cree un mini build vide et isole.
+            echo 'rootProject.name = "wrapgen"' > "$WRAPGEN/settings.gradle"
+            ( cd "$WRAPGEN" && gradle wrapper --gradle-version 8.7 --distribution-type bin )
+            mkdir -p gradle/wrapper
+            cp "$WRAPGEN/gradlew" ./gradlew
+            cp "$WRAPGEN/gradlew.bat" ./gradlew.bat 2>/dev/null || true
+            cp "$WRAPGEN/gradle/wrapper/gradle-wrapper.jar" gradle/wrapper/gradle-wrapper.jar
+            cp "$WRAPGEN/gradle/wrapper/gradle-wrapper.properties" gradle/wrapper/gradle-wrapper.properties
+          fi
+          chmod +x ./gradlew
+          echo "=== Verification du wrapper ==="
+          ls -l ./gradlew gradle/wrapper/gradle-wrapper.jar gradle/wrapper/gradle-wrapper.properties
+
+      - name: Build release (APK non signe)
+        env:
+          # v392 : VERSION_CODE = run_number + 400 calcule au step precedent.
+          # Le fichier app/build.gradle lit cette variable et l applique tel quel
+          # (sans re-additionner) pour matcher le tag de release ci-dessous.
+          VERSION_CODE: ${{ env.VERSION_CODE }}
+        shell: bash
+        timeout-minutes: 25
+        run: bash tools/release/build_with_progress.sh
+
+      - name: Conserver le diagnostic Gradle (meme en echec)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gradle-diagnostic-${{ github.run_number }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/kz-gradle-diagnostics/
+          if-no-files-found: warn
+          retention-days: 7
+
+      # v420 : conserver la correspondance R8 du build exact pour diagnostiquer
+      # les rapports obfusques. Pas de changement de protection ou de signature.
+      - name: Sauvegarder le mapping R8
+        uses: actions/upload-artifact@v4
+        with:
+          name: mapping-${{ env.VERSION_TAG }}
+          path: app/build/outputs/mapping/release/mapping.txt
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Decoder le keystore
+        run: echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 --decode > "$RUNNER_TEMP/kz-release.jks"
+
+      - name: Aligner et signer l'APK
+        run: |
+          BT=$(ls -d "$ANDROID_SDK_ROOT"/build-tools/* | sort -V | tail -n 1)
+          UNSIGNED=app/build/outputs/apk/release/app-release-unsigned.apk
+          "$BT/zipalign" -p -f 4 "$UNSIGNED" app-release-aligned.apk
+          "$BT/apksigner" sign \
+            --ks "$RUNNER_TEMP/kz-release.jks" \
+            --ks-pass pass:"${{ secrets.KEYSTORE_PASSWORD }}" \
+            --ks-key-alias "${{ secrets.KEY_ALIAS }}" \
+            --key-pass pass:"${{ secrets.KEY_PASSWORD }}" \
+            --out app-release-signed.apk \
+            app-release-aligned.apk
+
+      - name: Verifier la signature
+        run: |
+          BT=$(ls -d "$ANDROID_SDK_ROOT"/build-tools/* | sort -V | tail -n 1)
+          "$BT/apksigner" verify --print-certs app-release-signed.apk
+
+      - name: Uploader l'APK signe (artifact v4)
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-release-signed
+          path: app-release-signed.apk
+          if-no-files-found: error
+
+      - name: Creer la Release GitHub avec l'APK
+        uses: softprops/action-gh-release@v2
+        with:
+          # v392 : tag = run_number + 400 (calcule au step "Calculer la version").
+          # Reste au-dessus des anciens builds Kozukaa (jusqu a v391) : l auto-update
+          # dans l app compare le tag "vN" au versionCode installe -> les nouvelles
+          # versions sont bien detectees.
+          tag_name: ${{ env.VERSION_TAG }}
+          name: KZ Player ${{ env.VERSION_NAME }} (${{ env.VERSION_TAG }})
+          body: "Version unifiée ${{ env.VERSION_NAME }} pour le player officiel."
+          files: app-release-signed.apk
+          draft: false
+          prerelease: false
+          make_latest: "true"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
