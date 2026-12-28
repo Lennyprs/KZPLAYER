@@ -2,20 +2,17 @@ package com.kzplayer.app
 
 import android.content.Context
 
-// v416 : etat FIABLE des listes. Une panne reseau ou une reponse vide devient UNKNOWN,
-// jamais "expiree". EXPIRED/INACTIVE ne sont utilises que si le fournisseur le confirme.
 object PlaylistHealth {
     const val OK = "ok"
     const val EXPIRED = "expired"
     const val INACTIVE = "inactive"
-    const val DOWN = "down" // compat anciennes donnees ; affiche comme statut non confirme
+    const val DOWN = "down"
     const val UNKNOWN = "unknown"
     private const val PREFS = "kz_pl_health"
 
     private fun prefs(ctx: Context) =
         ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    // Invalide une seule fois les anciens diagnostics negatifs non confirmes.
     fun resetLegacy(ctx: Context) {
         val p = prefs(ctx)
         if (p.getBoolean("observation_v417", false)) return

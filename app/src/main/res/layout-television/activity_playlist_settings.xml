@@ -5,8 +5,8 @@
     android:orientation="vertical"
     android:background="?attr/kzBg"
     android:padding="40dp"
-    android:clipChildren="false"
-    android:clipToPadding="false">
+    android:clipChildren="true"
+    android:clipToPadding="true">
     <TextView
         android:id="@+id/backBtn"
         android:layout_width="wrap_content"
@@ -54,8 +54,8 @@
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:clipChildren="false"
-        android:clipToPadding="false">
+        android:clipChildren="true"
+        android:clipToPadding="true">
         <LinearLayout
             android:id="@+id/playlistContainer"
             android:layout_width="match_parent"
@@ -63,7 +63,9 @@
             android:orientation="vertical"
             android:clipChildren="false"
             android:clipToPadding="false"
-            android:paddingTop="6dp"
-            android:paddingBottom="6dp" />
+            android:paddingLeft="8dp"
+            android:paddingRight="8dp"
+            android:paddingTop="8dp"
+            android:paddingBottom="12dp" />
     </ScrollView>
 </LinearLayout>

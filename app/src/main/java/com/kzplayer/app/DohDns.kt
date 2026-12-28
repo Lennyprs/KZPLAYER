@@ -42,9 +42,6 @@ object DohDns : okhttp3.Dns {
     // hostname -> (expireAt, ips)
     private val cache = ConcurrentHashMap<String, Pair<Long, List<InetAddress>>>()
 
-    // Client OkHttp dedie aux requetes DoH. Il utilise le DNS SYSTEME pour
-    // resoudre le hostname du serveur DoH (dns.quad9.net, cloudflare-dns.com, ...).
-    // Sans cela, on aurait une recursion infinie.
     private val dohClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .protocols(listOf(Protocol.HTTP_1_1))
@@ -151,7 +148,6 @@ object DohDns : okhttp3.Dns {
         dis.readShort() // NSCOUNT
         dis.readShort() // ARCOUNT
 
-        // Section Question : on saute le nom + QTYPE (2) + QCLASS (2).
         skipName(dis)
         dis.readShort()
         dis.readShort()
@@ -179,7 +175,7 @@ object DohDns : okhttp3.Dns {
             val len = dis.readUnsignedByte()
             when {
                 len == 0 -> return
-                len >= 0xC0 -> { dis.readUnsignedByte(); return }  // pointeur (2 octets total)
+                len >= 0xC0 -> { dis.readUnsignedByte(); return }
                 else -> dis.skipBytes(len)
             }
         }

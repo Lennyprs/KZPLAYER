@@ -8,10 +8,11 @@ import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
-import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 // Sous-menu Parametres : choix de la liste de lecture (serveur actif). Marche sur les 2 themes.
 class PlaylistSettingsActivity : BaseActivity() {
@@ -42,13 +43,34 @@ class PlaylistSettingsActivity : BaseActivity() {
                     }
                 } catch (e: Exception) {}
                 renderPlaylists()
+                refreshAllHealth()
+            }
+        } else {
+            refreshAllHealth()
+        }
+    }
+
+    // Reverifie chaque liste sequentiellement (evite de perturber les portails avec des appels concurrents)
+    // et met a jour le statut en place sans faire sauter le focus.
+    private fun refreshAllHealth() {
+        val list = Session.playlists.toList()
+        if (list.isEmpty()) return
+        lifecycleScope.launch {
+            for (pl in list) {
+                val (status, msg) = withContext(Dispatchers.IO) {
+                    try {
+                        Api.playlistHealth(pl)
+                    } catch (_: Exception) {
+                        Pair(PlaylistHealth.DOWN, "Erreur réseau / portail inaccessible")
+                    }
+                }
+                PlaylistHealth.set(this@PlaylistSettingsActivity, pl.id, status, msg)
+                updateHealthLabelInPlace(pl.id)
             }
         }
     }
 
     // v393 : effet de focus DOUX pour les lignes pleine largeur.
-    // Le scale 1.07 du FocusFx generique fait sortir le texte de l ecran ("coupe")
-    // sur des lignes MATCH_PARENT. On utilise 1.02 + un leger relief translationZ.
     private fun applySoftFocus(v: View) {
         v.isFocusable = true
         v.isClickable = true
@@ -74,12 +96,9 @@ class PlaylistSettingsActivity : BaseActivity() {
     private fun renderPlaylists() {
         val container = findViewById<LinearLayout>(R.id.playlistContainer) ?: return
 
-        // v393 : memorise le tag de la vue actuellement focalisee avant le rebuild,
-        // pour restaurer le focus au bon endroit apres removeAllViews().
         val prevFocusTag = (currentFocus?.tag as? String)
 
         container.removeAllViews()
-        // v393 : indispensable pour que le scale de focus deborde sans etre coupe.
         container.clipChildren = false
         container.clipToPadding = false
         val d = resources.displayMetrics.density
@@ -102,7 +121,6 @@ class PlaylistSettingsActivity : BaseActivity() {
         addBtn.tag = "__add__"
         addBtn.setOnClickListener { startActivity(Intent(this, AddPlaylistActivity::class.java)) }
         container.addView(addBtn)
-        // v393 : scale reduit pour ne PAS couper le texte du bouton.
         applySoftFocus(addBtn)
 
         if (Session.playlists.isEmpty()) {
@@ -125,7 +143,6 @@ class PlaylistSettingsActivity : BaseActivity() {
             )
             lp.bottomMargin = mb
             row.layoutParams = lp
-            // v393 : tag stable pour retrouver la ligne apres rebuild.
             row.tag = "pl:" + pl.id
 
             val name = TextView(this)
@@ -140,19 +157,15 @@ class PlaylistSettingsActivity : BaseActivity() {
             sub.textSize = 12f
             row.addView(sub)
 
-
-            // v391 : etat de la liste (active / expiree / ne repond plus).
+            // v418 : etat de la liste (active / expiree / hors ligne).
             val healthTxt = PlaylistHealth.label(this, pl.id)
-            if (healthTxt.isNotBlank()) {
-                val stTv = TextView(this)
-                // v393b : tag OBLIGATOIRE pour que updateHealthLabelInPlace() retrouve
-                // ce TextView et le MODIFIE au lieu d en creer un 2e (doublon).
-                stTv.tag = "__health__"
-                stTv.text = healthTxt
-                stTv.setTextColor(if (PlaylistHealth.isProblem(this, pl.id)) 0xFFFF6B6B.toInt() else 0xFF4CD07D.toInt())
-                stTv.textSize = 12f
-                row.addView(stTv)
-            }
+            val stTv = TextView(this)
+            stTv.tag = "__health__"
+            stTv.text = if (healthTxt.isNotBlank()) healthTxt else "Vérification en cours…"
+            stTv.setTextColor(colorForStatus(pl.id, healthTxt.isBlank()))
+            stTv.textSize = 12f
+            row.addView(stTv)
+
             if (LocalPlaylists.isLocal(pl.id)) {
                 val locTv = TextView(this)
                 locTv.text = "Ajout\u00e9e depuis l application \u2022 appui long pour supprimer"
@@ -164,13 +177,11 @@ class PlaylistSettingsActivity : BaseActivity() {
                     Session.playlists = Session.playlists.filter { it.id != pl.id }
                     if (Session.current?.id == pl.id) Session.current = Session.playlists.firstOrNull()
                     Toast.makeText(this, "Liste supprim\u00e9e", Toast.LENGTH_SHORT).show()
-                    // v393 : ici on doit reellement rebuild puisque la liste a change.
                     renderedSignature = ""
                     renderPlaylists()
                     true
                 }
             }
-            // v393 : scale reduit pour ne PAS couper le nom des listes.
             applySoftFocus(row)
 
             row.setOnClickListener { selectPlaylist(pl) }
@@ -179,9 +190,6 @@ class PlaylistSettingsActivity : BaseActivity() {
 
         renderedSignature = computeSignature()
 
-        // v393 : restauration du focus apres rebuild : evite que le curseur remonte
-        // sur le bouton "Ajouter" quand un checkHealth() se termine pendant que
-        // l utilisateur navigue plus bas dans la liste.
         if (!prevFocusTag.isNullOrBlank()) {
             container.post {
                 for (i in 0 until container.childCount) {
@@ -192,8 +200,15 @@ class PlaylistSettingsActivity : BaseActivity() {
         }
     }
 
-    // Change la liste active puis relance l'accueil du theme courant pour recharger
-    // tout le contenu (chaines, films, series) avec le nouveau serveur.
+    private fun colorForStatus(playlistId: String, pending: Boolean = false): Int {
+        if (pending) return ContextCompat.getColor(this, R.color.muted)
+        return when {
+            PlaylistHealth.isProblem(this, playlistId) -> 0xFFFF6B6B.toInt()
+            PlaylistHealth.status(this, playlistId) == PlaylistHealth.OK -> 0xFF4CD07D.toInt()
+            else -> 0xFFFFC107.toInt()
+        }
+    }
+
     private fun selectPlaylist(pl: Playlist) {
         if (pl.id == Session.current?.id) {
             Toast.makeText(this, "Liste d\u00e9j\u00e0 active : ${pl.nom}", Toast.LENGTH_SHORT).show()
@@ -209,18 +224,9 @@ class PlaylistSettingsActivity : BaseActivity() {
 
     override fun onResume() {
         super.onResume()
-        // v393 : ne rebuild QUE si l etat visible a change (listes ajoutees/supprimees
-        // ou label sante different). Evite que le retour depuis AddPlaylistActivity
-        // remette le focus en haut.
         if (renderedSignature != computeSignature()) renderPlaylists()
     }
 
-    // v417 : aucun test fournisseur en ouvrant les parametres. Ces appels concurrents
-    // pouvaient perturber une session de portail et ne prouvaient pas la lecture.
-    // CategorySync observe les chargements normaux, sans ajouter de requete fournisseur.
-
-    // v393 : ajoute / met a jour le petit label "Actif / Hors service / ..." dans la
-    // ligne d une playlist, sans rebuild global. Silencieux si la ligne n existe pas.
     private fun updateHealthLabelInPlace(playlistId: String) {
         val container = findViewById<LinearLayout>(R.id.playlistContainer) ?: return
         val tag = "pl:$playlistId"
@@ -228,8 +234,6 @@ class PlaylistSettingsActivity : BaseActivity() {
             val v = container.getChildAt(i)
             if (v.tag != tag || v !is LinearLayout) continue
             val healthTxt = PlaylistHealth.label(this, playlistId)
-            val problem = PlaylistHealth.isProblem(this, playlistId)
-            // On cherche un TextView de sante existant (3e enfant si present : name/sub/health).
             var healthTv: TextView? = null
             for (j in 0 until v.childCount) {
                 val c = v.getChildAt(j)
@@ -242,14 +246,12 @@ class PlaylistSettingsActivity : BaseActivity() {
                     healthTv = TextView(this)
                     healthTv.tag = "__health__"
                     healthTv.textSize = 12f
-                    // Insere apres name+sub (index 2), avant l eventuel label "local".
                     val insertAt = if (v.childCount >= 2) 2 else v.childCount
                     v.addView(healthTv, insertAt)
                 }
                 healthTv.text = healthTxt
-                healthTv.setTextColor(if (problem) 0xFFFF6B6B.toInt() else 0xFF4CD07D.toInt())
+                healthTv.setTextColor(colorForStatus(playlistId))
             }
-            // Rafraichit aussi la signature memorisee pour eviter un rebuild inutile en onResume.
             renderedSignature = computeSignature()
             break
         }

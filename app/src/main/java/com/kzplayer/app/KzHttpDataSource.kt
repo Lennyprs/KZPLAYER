@@ -12,21 +12,7 @@ import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
 
-// v149 : HttpDataSource.Factory qui applique le DNS choisi (DoH) aux flux ExoPlayer.
-//
-// - Si DnsPref = SYSTEM (defaut, la majorite des utilisateurs) :
-//     -> retourne un DefaultHttpDataSource.Factory NATIF, identique a l'ancien code.
-//        Zero changement de comportement pour le lecteur.
-// - Si l'utilisateur a choisi un DNS (Cloudflare/Quad9/AdGuard/...) :
-//     -> retourne un OkHttpDataSource.Factory alimente par un OkHttp qui utilise DohDns.
-//     -> conserve la tolerance SSL de Api.buildLenientClient (necessaire pour les
-//        hebergeurs IPTV a certificats incomplets) sinon on aurait des flux qui
-//        cassent uniquement pour les utilisateurs de DNS custom.
 object KzHttpDataSource {
-    // v386 : parametre "headers" facultatif. Vide par defaut => comportement identique
-    // a avant pour TOUS les appels existants (direct Stalker, Xtream, M3U).
-    // Utilise uniquement pour les films/series Stalker, dont certains portails refusent
-    // le flux si la requete n a pas les memes en-tetes que le boitier MAG.
     fun factory(
         ctx: Context,
         userAgent: String,
@@ -37,7 +23,6 @@ object KzHttpDataSource {
             val f = androidx.media3.datasource.DefaultHttpDataSource.Factory()
                 .setAllowCrossProtocolRedirects(allowCrossProtocolRedirects)
                 .setUserAgent(userAgent)
-                // v3.8.5 : Timeouts adaptés aux gros flux 4K VOD (fichiers volumineux sur CDN/disques distants)
                 .setConnectTimeoutMs(15000)
                 .setReadTimeoutMs(30000)
             if (headers.isNotEmpty()) {

@@ -4,8 +4,11 @@ import android.os.Bundle
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
-import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class PlaylistActivity : BaseActivity() {
     private fun deviceCode(): String = DeviceIdentity.licenseCode(this)
@@ -20,7 +23,6 @@ class PlaylistActivity : BaseActivity() {
         val pad = (16 * d).toInt()
         val mb = (12 * d).toInt()
 
-        // v391 : ajout manuel d une liste de lecture.
         val addBtn = TextView(this)
         addBtn.text = "+   Ajouter une liste de lecture"
         addBtn.setTextColor(ContextCompat.getColor(this, R.color.text))
@@ -41,6 +43,8 @@ class PlaylistActivity : BaseActivity() {
         container.addView(addBtn)
         FocusFx.apply(addBtn)
 
+        val statusViews = HashMap<String, TextView>()
+
         for (pl in Session.playlists) {
             val row = LinearLayout(this)
             row.orientation = LinearLayout.VERTICAL
@@ -56,7 +60,7 @@ class PlaylistActivity : BaseActivity() {
             row.isFocusable = true
 
             val name = TextView(this)
-            name.text = pl.nom + if (pl === Session.current) "   \u25CF" else ""
+            name.text = pl.nom + if (pl === Session.current) "   ●" else ""
             name.setTextColor(ContextCompat.getColor(this, R.color.text))
             name.textSize = 17f
             row.addView(name)
@@ -67,16 +71,21 @@ class PlaylistActivity : BaseActivity() {
             sub.textSize = 12f
             row.addView(sub)
 
-
-            // v391 : etat de la liste.
+            val stTv = TextView(this)
             val healthTxt = PlaylistHealth.label(this, pl.id)
-            if (healthTxt.isNotBlank()) {
-                val stTv = TextView(this)
-                stTv.text = healthTxt
-                stTv.setTextColor(if (PlaylistHealth.isProblem(this, pl.id)) 0xFFFF6B6B.toInt() else 0xFF4CD07D.toInt())
-                stTv.textSize = 12f
-                row.addView(stTv)
-            }
+            stTv.text = if (healthTxt.isNotBlank()) healthTxt else "Vérification en cours…"
+            stTv.setTextColor(
+                when {
+                    healthTxt.isBlank() -> ContextCompat.getColor(this, R.color.muted)
+                    PlaylistHealth.isProblem(this, pl.id) -> 0xFFFF6B6B.toInt()
+                    PlaylistHealth.status(this, pl.id) == PlaylistHealth.OK -> 0xFF4CD07D.toInt()
+                    else -> 0xFFFFC107.toInt()
+                }
+            )
+            stTv.textSize = 12f
+            row.addView(stTv)
+            statusViews[pl.id] = stTv
+
             FocusFx.apply(row)
 
             row.setOnClickListener {
@@ -85,6 +94,22 @@ class PlaylistActivity : BaseActivity() {
                 finish()
             }
             container.addView(row)
+        }
+
+        lifecycleScope.launch {
+            for (pl in Session.playlists) {
+                val (status, msg) = withContext(Dispatchers.IO) { Api.playlistHealth(pl) }
+                PlaylistHealth.set(this@PlaylistActivity, pl.id, status, msg)
+                val tv = statusViews[pl.id] ?: continue
+                tv.text = PlaylistHealth.label(this@PlaylistActivity, pl.id)
+                tv.setTextColor(
+                    when {
+                        PlaylistHealth.isProblem(this@PlaylistActivity, pl.id) -> 0xFFFF6B6B.toInt()
+                        status == PlaylistHealth.OK -> 0xFF4CD07D.toInt()
+                        else -> 0xFFFFC107.toInt()
+                    }
+                )
+            }
         }
     }
 }
