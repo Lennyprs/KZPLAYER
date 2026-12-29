@@ -228,7 +228,9 @@ class BrowseActivity : BaseActivity() {
                 }
                 when (pl.type) {
                     "m3u" -> {
-                        categories = prepareCategories(VodCategories.load(this@BrowseActivity, pl, realKind), pl)
+                        categories = prepareCategories(CategoryMonitor.track(lifecycleScope, this@BrowseActivity, pl, {
+                            if (!multiMode) { setLoading(false); msgTv.text = CategoryMonitor.MESSAGE }
+                        }) { VodCategories.load(this@BrowseActivity, pl, realKind) }, pl)
                         bindCategories()
                         if (multiMode) return@launch
                         if (categories.size > 1) {
@@ -243,7 +245,9 @@ class BrowseActivity : BaseActivity() {
                         }
                     }
                     "stalker" -> {
-                        categories = prepareCategories(VodCategories.load(this@BrowseActivity, pl, realKind), pl)
+                        categories = prepareCategories(CategoryMonitor.track(lifecycleScope, this@BrowseActivity, pl, {
+                            if (!multiMode) { setLoading(false); msgTv.text = CategoryMonitor.MESSAGE }
+                        }) { VodCategories.load(this@BrowseActivity, pl, realKind) }, pl)
                         bindCategories()
                         if (multiMode) return@launch
                         setLoading(false)
@@ -258,7 +262,9 @@ class BrowseActivity : BaseActivity() {
                         }
                     }
                     else -> {
-                        categories = prepareCategories(VodCategories.load(this@BrowseActivity, pl, realKind), pl)
+                        categories = prepareCategories(CategoryMonitor.track(lifecycleScope, this@BrowseActivity, pl, {
+                            if (!multiMode) { setLoading(false); msgTv.text = CategoryMonitor.MESSAGE }
+                        }) { VodCategories.load(this@BrowseActivity, pl, realKind) }, pl)
                         bindCategories()
                         if (multiMode) return@launch
                         setLoading(false)
@@ -337,9 +343,13 @@ class BrowseActivity : BaseActivity() {
         bindCategories()
         lifecycleScope.launch {
             val base = try {
-                kotlinx.coroutines.withTimeoutOrNull(20000L) {
-                    VodCategories.load(this@BrowseActivity, pl, allKind)
-                } ?: emptyList()
+                CategoryMonitor.track(lifecycleScope, this@BrowseActivity, pl, {
+                    if (srvOpen == pl.id) { setLoading(false); msgTv.text = CategoryMonitor.MESSAGE }
+                }) {
+                    kotlinx.coroutines.withTimeoutOrNull(20000L) {
+                        VodCategories.load(this@BrowseActivity, pl, allKind)
+                    } ?: emptyList()
+                }
             } catch (e: Exception) { emptyList<Category>() }
             VodCategories.report(this@BrowseActivity, pl, allKind, base)
             val visible = filterHiddenCategories(base, pl).filter { !it.id.startsWith("__") }
@@ -468,9 +478,13 @@ class BrowseActivity : BaseActivity() {
         lifecycleScope.launch {
             val realKind = if (kind == "replay") "live" else kind
             val raw = try {
-                kotlinx.coroutines.withTimeoutOrNull(20000L) {
-                    VodCategories.load(this@BrowseActivity, pl, realKind)
-                } ?: emptyList()
+                CategoryMonitor.track(lifecycleScope, this@BrowseActivity, pl, {
+                    setLoading(false); msgTv.text = CategoryMonitor.MESSAGE
+                }) {
+                    kotlinx.coroutines.withTimeoutOrNull(20000L) {
+                        VodCategories.load(this@BrowseActivity, pl, realKind)
+                    } ?: emptyList()
+                }
             } catch (_: Throwable) { emptyList<Category>() }
             val all = raw.filter { !it.id.startsWith("__") }
                 .distinctBy { it.name.lowercase().trim() }

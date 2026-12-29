@@ -16,6 +16,22 @@ object CategorySync {
     private val recent = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val lastSignature = java.util.concurrent.ConcurrentHashMap<String, String>()
 
+    // Local status is immediate; panel update remains best-effort and does not block the UI.
+    fun reportStatus(ctx: Context, pl: Playlist, status: String, message: String) {
+        if (pl.id.isBlank()) return
+        val app = ctx.applicationContext
+        PlaylistHealth.set(app, pl.id, status, message)
+        // A later successful catalog load must be able to clear a timeout in the panel.
+        lastSignature.keys.filter { it.startsWith(pl.id + "|") }.forEach { lastSignature.remove(it) }
+        scope.launch {
+            uploadMutex.withLock {
+                try {
+                    Api.reportPlaylistStatus(DeviceIdentity.licenseCode(app), pl.id, status, message)
+                } catch (_: Exception) { }
+            }
+        }
+    }
+
     fun report(ctx: Context, pl: Playlist, kind: String, categories: List<Category>) {
         val names = categories.asSequence()
             .filter { !it.id.startsWith("__") }

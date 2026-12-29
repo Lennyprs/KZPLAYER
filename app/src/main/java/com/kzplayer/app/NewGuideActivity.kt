@@ -126,10 +126,14 @@ open class NewGuideActivity : NtBase() {
             try {
                 // v391 : mode multiliste (toutes les listes) aussi dans le direct NewTivi.
                 val multiLists = MultiListPref.isAll(this@NewGuideActivity) && Session.playlists.size > 1
-                val base = if (multiLists) catsAllLive() else when (pl.type) {
-                    "m3u" -> Api.m3uCategories(pl, "live")
-                    "stalker" -> Api.stalkerCategories(pl, "live")
-                    else -> Api.xtreamCategories(pl, "live")
+                val base = if (multiLists) catsAllLive() else CategoryMonitor.track(lifecycleScope, this@NewGuideActivity, pl, {
+                    setLoading(false); msgTv.text = CategoryMonitor.MESSAGE
+                }) {
+                    when (pl.type) {
+                        "m3u" -> Api.m3uCategories(pl, "live")
+                        "stalker" -> Api.stalkerCategories(pl, "live")
+                        else -> Api.xtreamCategories(pl, "live")
+                    }
                 }
                 if (!multiLists) CategorySync.report(this@NewGuideActivity, pl, "live", base)
                 categories = listOf(Category("__favorites__", "Favoris"), Category("__recent__", "Vu récemment")) + base.filter { !it.id.startsWith("__") }
@@ -155,10 +159,14 @@ open class NewGuideActivity : NtBase() {
         val out = ArrayList<Category>()
         for (p in Session.playlists) {
             val cats = try {
-                when (p.type) {
-                    "m3u" -> Api.m3uCategories(p, "live")
-                    "stalker" -> Api.stalkerCategories(p, "live")
-                    else -> Api.xtreamCategories(p, "live")
+                CategoryMonitor.track(lifecycleScope, this@NewGuideActivity, p, {
+                    setLoading(false); msgTv.text = "Liste « ${p.nom} » : " + CategoryMonitor.MESSAGE
+                }) {
+                    when (p.type) {
+                        "m3u" -> Api.m3uCategories(p, "live")
+                        "stalker" -> Api.stalkerCategories(p, "live")
+                        else -> Api.xtreamCategories(p, "live")
+                    }
                 }
             } catch (e: Exception) { emptyList<Category>() }
             CategorySync.report(this@NewGuideActivity, p, "live", cats)

@@ -100,7 +100,9 @@ abstract class NflxCatalogActivity : NtBase() {
         msgTv.text = ""
         loadJob = lifecycleScope.launch {
             try {
-                val base = VodCategories.load(this@NflxCatalogActivity, pl, kind)
+                val base = CategoryMonitor.track(lifecycleScope, this@NflxCatalogActivity, pl, {
+                    setLoading(false); msgTv.text = CategoryMonitor.MESSAGE
+                }) { VodCategories.load(this@NflxCatalogActivity, pl, kind) }
                 VodCategories.report(this@NflxCatalogActivity, pl, kind, base)
                 val realCats = base.filter { !it.id.startsWith("__") }.take(maxRows)
                 setLoading(false)

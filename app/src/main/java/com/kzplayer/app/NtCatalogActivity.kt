@@ -136,7 +136,9 @@ abstract class NtCatalogActivity : NtBase() {
             try {
                 // v391 : mode multiliste (toutes les listes) aussi dans le theme NewTivi.
                 val multiLists = MultiListPref.isAll(this@NtCatalogActivity) && Session.playlists.size > 1
-                val base = if (multiLists) catsAllLists() else VodCategories.load(this@NtCatalogActivity, pl, kind)
+                val base = if (multiLists) catsAllLists() else CategoryMonitor.track(lifecycleScope, this@NtCatalogActivity, pl, {
+                    if (!multiMode) { setLoading(false); msgTv.text = CategoryMonitor.MESSAGE }
+                }) { VodCategories.load(this@NtCatalogActivity, pl, kind) }
                 if (!multiLists) VodCategories.report(this@NtCatalogActivity, pl, kind, base)
                 categories = listOf(
                     Category("__favorites__", "Favoris"),
@@ -176,7 +178,9 @@ abstract class NtCatalogActivity : NtBase() {
         val out = ArrayList<Category>()
         for (p in Session.playlists) {
             val cats = try {
-                VodCategories.load(this@NtCatalogActivity, p, kind)
+                CategoryMonitor.track(lifecycleScope, this@NtCatalogActivity, p, {
+                    if (!multiMode) { setLoading(false); msgTv.text = "Liste « ${p.nom} » : " + CategoryMonitor.MESSAGE }
+                }) { VodCategories.load(this@NtCatalogActivity, p, kind) }
             } catch (e: Exception) { emptyList<Category>() }
             VodCategories.report(this@NtCatalogActivity, p, kind, cats)
             for (c in cats) {

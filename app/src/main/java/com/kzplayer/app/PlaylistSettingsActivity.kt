@@ -49,29 +49,26 @@ class PlaylistSettingsActivity : BaseActivity() {
         }
     }
 
-    // Reverifie chaque liste avec un timeout strict de 10 secondes par liste :
-    // une liste morte passe immediatement en rouge (DOWN) sans bloquer les suivantes,
-    // puis envoie tout de suite le statut au panel.
+    // Les controles sont independants ; l'interface indique une attente trop longue
+    // sans modifier les requetes des fournisseurs ni bloquer les autres listes.
     private fun refreshAllHealth() {
         val list = Session.playlists.toList()
         if (list.isEmpty()) return
-        val license = DeviceIdentity.licenseCode(this)
-        lifecycleScope.launch {
-            for (pl in list) {
-                val (status, msg) = withContext(Dispatchers.IO) {
-                    try {
-                        withTimeoutOrNull(10000L) {
-                            Api.playlistHealth(pl)
-                        } ?: Pair(PlaylistHealth.DOWN, "Portail injoignable (délai dépassé)")
-                    } catch (_: Exception) {
-                        Pair(PlaylistHealth.DOWN, "Erreur réseau / portail inaccessible")
+        for (pl in list) {
+            lifecycleScope.launch {
+                val (status, msg) = CategoryMonitor.track(lifecycleScope, this@PlaylistSettingsActivity, pl, {
+                    updateHealthLabelInPlace(pl.id)
+                }) {
+                    withContext(Dispatchers.IO) {
+                        try {
+                            withTimeoutOrNull(10000L) { Api.playlistHealth(pl) }
+                                ?: Pair(PlaylistHealth.DOWN, "Portail injoignable (délai dépassé)")
+                        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                        catch (_: Exception) { Pair(PlaylistHealth.DOWN, "Erreur réseau / portail inaccessible") }
                     }
                 }
-                PlaylistHealth.set(this@PlaylistSettingsActivity, pl.id, status, msg)
+                CategorySync.reportStatus(this@PlaylistSettingsActivity, pl, status, msg)
                 updateHealthLabelInPlace(pl.id)
-                withContext(Dispatchers.IO) {
-                    try { Api.reportPlaylistStatus(license, pl.id, status, msg) } catch (_: Exception) {}
-                }
             }
         }
     }

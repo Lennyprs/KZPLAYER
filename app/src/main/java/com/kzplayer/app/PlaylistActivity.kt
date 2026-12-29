@@ -97,31 +97,32 @@ class PlaylistActivity : BaseActivity() {
             container.addView(row)
         }
 
-        val license = deviceCode()
-        lifecycleScope.launch {
-            for (pl in Session.playlists) {
-                val (status, msg) = withContext(Dispatchers.IO) {
-                    try {
-                        withTimeoutOrNull(10000L) {
-                            Api.playlistHealth(pl)
-                        } ?: Pair(PlaylistHealth.DOWN, "Portail injoignable (délai dépassé)")
-                    } catch (_: Exception) {
-                        Pair(PlaylistHealth.DOWN, "Erreur réseau / portail inaccessible")
+        for (pl in Session.playlists.toList()) {
+            lifecycleScope.launch {
+                fun updateLabel() {
+                    val tv = statusViews[pl.id] ?: return
+                    tv.text = PlaylistHealth.label(this@PlaylistActivity, pl.id)
+                    tv.setTextColor(
+                        when {
+                            PlaylistHealth.isProblem(this@PlaylistActivity, pl.id) -> 0xFFFF6B6B.toInt()
+                            PlaylistHealth.status(this@PlaylistActivity, pl.id) == PlaylistHealth.OK -> 0xFF4CD07D.toInt()
+                            else -> 0xFFFFC107.toInt()
+                        }
+                    )
+                }
+                val (status, msg) = CategoryMonitor.track(lifecycleScope, this@PlaylistActivity, pl, {
+                    updateLabel()
+                }) {
+                    withContext(Dispatchers.IO) {
+                        try {
+                            withTimeoutOrNull(10000L) { Api.playlistHealth(pl) }
+                                ?: Pair(PlaylistHealth.DOWN, "Portail injoignable (délai dépassé)")
+                        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                        catch (_: Exception) { Pair(PlaylistHealth.DOWN, "Erreur réseau / portail inaccessible") }
                     }
                 }
-                PlaylistHealth.set(this@PlaylistActivity, pl.id, status, msg)
-                val tv = statusViews[pl.id] ?: continue
-                tv.text = PlaylistHealth.label(this@PlaylistActivity, pl.id)
-                tv.setTextColor(
-                    when {
-                        PlaylistHealth.isProblem(this@PlaylistActivity, pl.id) -> 0xFFFF6B6B.toInt()
-                        status == PlaylistHealth.OK -> 0xFF4CD07D.toInt()
-                        else -> 0xFFFFC107.toInt()
-                    }
-                )
-                withContext(Dispatchers.IO) {
-                    try { Api.reportPlaylistStatus(license, pl.id, status, msg) } catch (_: Exception) {}
-                }
+                CategorySync.reportStatus(this@PlaylistActivity, pl, status, msg)
+                updateLabel()
             }
         }
     }
