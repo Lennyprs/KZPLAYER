@@ -13,7 +13,9 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
+// Sous-menu Parametres : choix de la liste de lecture (serveur actif). Marche sur les 2 themes.
 class PlaylistSettingsActivity : BaseActivity() {
 
     private var renderedSignature: String = ""
@@ -47,6 +49,9 @@ class PlaylistSettingsActivity : BaseActivity() {
         }
     }
 
+    // Reverifie chaque liste avec un timeout strict de 10 secondes par liste :
+    // une liste morte passe immediatement en rouge (DOWN) sans bloquer les suivantes,
+    // puis envoie tout de suite le statut au panel.
     private fun refreshAllHealth() {
         val list = Session.playlists.toList()
         if (list.isEmpty()) return
@@ -55,7 +60,9 @@ class PlaylistSettingsActivity : BaseActivity() {
             for (pl in list) {
                 val (status, msg) = withContext(Dispatchers.IO) {
                     try {
-                        Api.playlistHealth(pl)
+                        withTimeoutOrNull(10000L) {
+                            Api.playlistHealth(pl)
+                        } ?: Pair(PlaylistHealth.DOWN, "Portail injoignable (délai dépassé)")
                     } catch (_: Exception) {
                         Pair(PlaylistHealth.DOWN, "Erreur réseau / portail inaccessible")
                     }

@@ -9,6 +9,7 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 class PlaylistActivity : BaseActivity() {
     private fun deviceCode(): String = DeviceIdentity.licenseCode(this)
@@ -101,7 +102,9 @@ class PlaylistActivity : BaseActivity() {
             for (pl in Session.playlists) {
                 val (status, msg) = withContext(Dispatchers.IO) {
                     try {
-                        Api.playlistHealth(pl)
+                        withTimeoutOrNull(10000L) {
+                            Api.playlistHealth(pl)
+                        } ?: Pair(PlaylistHealth.DOWN, "Portail injoignable (délai dépassé)")
                     } catch (_: Exception) {
                         Pair(PlaylistHealth.DOWN, "Erreur réseau / portail inaccessible")
                     }
