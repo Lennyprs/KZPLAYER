@@ -104,8 +104,8 @@ abstract class NflxCatalogActivity : NtBase() {
                 VodCategories.report(this@NflxCatalogActivity, pl, kind, base)
                 val realCats = base.filter { !it.id.startsWith("__") }.take(maxRows)
                 setLoading(false)
-                if (realCats.isEmpty() && rows.isEmpty()) {
-                    msgTv.text = "Aucun contenu."
+                if (realCats.isEmpty()) {
+                    msgTv.text = "Aucune catégorie reçue. Liste ou serveur à vérifier."
                     return@launch
                 }
                 for (c in realCats) {
@@ -114,8 +114,10 @@ abstract class NflxCatalogActivity : NtBase() {
                 }
                 msgTv.text = if (rows.isEmpty()) "Aucun contenu." else ""
             } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
                 setLoading(false)
-                if (rows.isEmpty()) msgTv.text = "Erreur : ${e.message}"
+                CategorySync.report(this@NflxCatalogActivity, pl, kind, emptyList())
+                msgTv.text = "Impossible de charger les catégories. Liste ou serveur à vérifier."
             }
         }
     }

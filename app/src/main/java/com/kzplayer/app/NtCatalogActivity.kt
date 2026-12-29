@@ -159,8 +159,15 @@ abstract class NtCatalogActivity : NtBase() {
                 } else {
                     val firstReal = categories.firstOrNull { !it.id.startsWith("__") } ?: categories.firstOrNull()
                     if (firstReal != null) selectCategory(firstReal)
+                    if (base.none { !it.id.startsWith("__") })
+                        msgTv.text = "Aucune catégorie reçue. Liste ou serveur à vérifier."
                 }
-            } catch (e: Exception) { if (!multiMode) { setLoading(false); msgTv.text = "Erreur : ${e.message}" } }
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                if (!MultiListPref.isAll(this@NtCatalogActivity) || Session.playlists.size <= 1)
+                    CategorySync.report(this@NtCatalogActivity, pl, kind, emptyList())
+                if (!multiMode) { setLoading(false); msgTv.text = "Impossible de charger les catégories. Liste ou serveur à vérifier." }
+            }
         }
     }
 

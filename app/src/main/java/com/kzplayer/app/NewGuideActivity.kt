@@ -138,9 +138,14 @@ open class NewGuideActivity : NtBase() {
                 setLoading(false)
                 val firstReal = categories.firstOrNull { !it.id.startsWith("__") } ?: categories.firstOrNull()
                 if (firstReal != null) selectCategory(firstReal)
+                if (base.none { !it.id.startsWith("__") })
+                    msgTv.text = "Aucune catégorie reçue. Liste ou serveur à vérifier."
                 if (voicePlay.isNotBlank() && !voiceTried) startVoicePlay()
             } catch (e: Exception) {
-                setLoading(false); msgTv.text = "Erreur : ${e.message}"
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                if (!MultiListPref.isAll(this@NewGuideActivity) || Session.playlists.size <= 1)
+                    CategorySync.report(this@NewGuideActivity, pl, "live", emptyList())
+                setLoading(false); msgTv.text = "Impossible de charger les catégories. Liste ou serveur à vérifier."
             }
         }
     }

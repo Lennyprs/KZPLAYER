@@ -59,7 +59,7 @@ object PlaylistHealth {
             EXPIRED -> "Liste expirée" + suffix
             INACTIVE -> "Liste inactive" + suffix
             DOWN -> "Liste inaccessible / hors ligne" + suffix
-            UNKNOWN -> "Statut indisponible (erreur réseau ou réponse vide)" + suffix
+            UNKNOWN -> "Liste à vérifier : statut non confirmé" + suffix
             else -> ""
         }
     }

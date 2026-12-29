@@ -14,6 +14,7 @@ object CategorySync {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val uploadMutex = Mutex()
     private val recent = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val lastSignature = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     fun report(ctx: Context, pl: Playlist, kind: String, categories: List<Category>) {
         val names = categories.asSequence()
@@ -23,13 +24,18 @@ object CategorySync {
             .distinctBy { it.lowercase() }
             .take(400)
             .toList()
-        if (names.isEmpty() || pl.id.isBlank()) return
-        PlaylistHealth.set(ctx, pl.id, PlaylistHealth.OK, "")
+        if (pl.id.isBlank()) return
         val realKind = if (kind == "replay") "live" else kind
-        val signature = pl.id + "|" + realKind + "|" + names.joinToString("").hashCode()
+        val section = when (realKind) { "live" -> "TV"; "movie" -> "Films"; "series" -> "Séries"; else -> "cette section" }
+        val status = if (names.isEmpty()) PlaylistHealth.UNKNOWN else PlaylistHealth.OK
+        val message = if (names.isEmpty()) "Aucune catégorie reçue pour $section : liste ou serveur à vérifier" else ""
+        PlaylistHealth.set(ctx, pl.id, status, message)
+        val key = pl.id + "|" + realKind
+        val signature = key + "|" + names.joinToString("\u0001").hashCode()
         val now = System.currentTimeMillis()
         val previous = recent[signature] ?: 0L
-        if (now - previous < 5L * 60L * 1000L) return
+        if (lastSignature[key] == signature && now - previous < 5L * 60L * 1000L) return
+        lastSignature[key] = signature
         recent[signature] = now
         val app = ctx.applicationContext
         scope.launch {
@@ -37,9 +43,9 @@ object CategorySync {
             uploadMutex.withLock {
                 try {
                     val lic = DeviceIdentity.licenseCode(app)
-                    Api.reportCategories(lic, pl.id, realKind, names)
-                    Api.reportPlaylistStatus(lic, pl.id, PlaylistHealth.OK,
-                        "Catalogue accessible au dernier chargement")
+                    if (names.isNotEmpty()) Api.reportCategories(lic, pl.id, realKind, names)
+                    Api.reportPlaylistStatus(lic, pl.id, status,
+                        if (message.isNotBlank()) message else "Catalogue accessible au dernier chargement")
                 } catch (_: Exception) { recent.remove(signature) }
             }
         }

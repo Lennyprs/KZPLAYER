@@ -265,14 +265,20 @@ class BrowseActivity : BaseActivity() {
                         msgTv.text = if (kind == "replay") "Choisis une cat\u00e9gorie replay \u00e0 gauche." else "Choisis une categorie a gauche."
                     }
                 }
+                if (lastRealCategories.isEmpty() && !multiMode &&
+                    !(pl.type == "stalker" && AdminMode.diagEnabled(this@BrowseActivity) && Api.lastStalkerLog.isNotBlank())) {
+                    msgTv.text = "Aucune catégorie reçue. Liste ou serveur à vérifier."
+                }
                 maybeStartVoicePlay()
                 autoSyncWhitelist(pl.id)
                 // Prechauffe la recherche multi-serveurs en arriere-plan (Films/Series) pour
                 // des resultats quasi instantanes des que l'utilisateur commence a taper.
                 maybeWarmSearch()
             } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
                 if (multiMode) return@launch
-                msgTv.text = "Erreur de chargement : ${e.message}"
+                CategorySync.report(this@BrowseActivity, pl, realKind, emptyList())
+                msgTv.text = "Impossible de charger les catégories. Liste ou serveur à vérifier."
                 setLoading(false)
             }
         }
@@ -342,7 +348,8 @@ class BrowseActivity : BaseActivity() {
             setLoading(false)
             categories = serverRows()
             bindCategories()
-            msgTv.text = if (visible.isEmpty()) "Aucune cat\u00e9gorie sur " + pl.nom + "." else ""
+            msgTv.text = if (base.none { !it.id.startsWith("__") }) "Aucune catégorie reçue sur " + pl.nom + ". Liste ou serveur à vérifier."
+                else if (visible.isEmpty()) "Aucune catégorie affichée sur " + pl.nom + ". Vérifie les filtres." else ""
         }
     }
 

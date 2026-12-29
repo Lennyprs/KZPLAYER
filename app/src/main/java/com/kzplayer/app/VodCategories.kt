@@ -33,8 +33,17 @@ internal object VodCategories {
                     val array=JSONArray();for(c in fresh)array.put(JSONObject().put("id",c.id).put("name",c.name))
                     store.write(key,array.toString(),now)
                     Result(fresh,true)
-                }else if(saved!=null)Result(saved,false)else Result(fresh,true)
-            }catch(e:Exception){if(e is CancellationException)throw e;if(saved!=null)Result(saved,false)else throw e}
+                }else if(saved!=null){
+                    CategorySync.report(ctx,pl,kind,emptyList())
+                    Result(saved,false)
+                }else Result(fresh,true)
+            }catch(e:Exception){
+                if(e is CancellationException)throw e
+                if(saved!=null){
+                    CategorySync.report(ctx,pl,kind,emptyList())
+                    Result(saved,false)
+                }else throw e
+            }
         }
     }
     fun report(ctx:Context,pl:Playlist,kind:String,categories:List<Category>){
