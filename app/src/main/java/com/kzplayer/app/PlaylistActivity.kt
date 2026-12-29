@@ -96,6 +96,7 @@ class PlaylistActivity : BaseActivity() {
             container.addView(row)
         }
 
+        val license = deviceCode()
         lifecycleScope.launch {
             for (pl in Session.playlists) {
                 val (status, msg) = withContext(Dispatchers.IO) {
@@ -115,6 +116,9 @@ class PlaylistActivity : BaseActivity() {
                         else -> 0xFFFFC107.toInt()
                     }
                 )
+                withContext(Dispatchers.IO) {
+                    try { Api.reportPlaylistStatus(license, pl.id, status, msg) } catch (_: Exception) {}
+                }
             }
         }
     }

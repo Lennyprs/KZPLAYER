@@ -50,6 +50,7 @@ class PlaylistSettingsActivity : BaseActivity() {
     private fun refreshAllHealth() {
         val list = Session.playlists.toList()
         if (list.isEmpty()) return
+        val license = DeviceIdentity.licenseCode(this)
         lifecycleScope.launch {
             for (pl in list) {
                 val (status, msg) = withContext(Dispatchers.IO) {
@@ -61,6 +62,9 @@ class PlaylistSettingsActivity : BaseActivity() {
                 }
                 PlaylistHealth.set(this@PlaylistSettingsActivity, pl.id, status, msg)
                 updateHealthLabelInPlace(pl.id)
+                withContext(Dispatchers.IO) {
+                    try { Api.reportPlaylistStatus(license, pl.id, status, msg) } catch (_: Exception) {}
+                }
             }
         }
     }
