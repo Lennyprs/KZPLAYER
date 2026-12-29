@@ -53,6 +53,16 @@ object Api {
 
     private val client: OkHttpClient = buildLenientClient()
 
+    private val healthClient: OkHttpClient by lazy {
+        client.newBuilder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .writeTimeout(5, TimeUnit.SECONDS)
+            .callTimeout(8, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(false)
+            .build()
+    }
+
     fun imageClient(): OkHttpClient = client
 
     fun evictConnections() {
@@ -588,50 +598,77 @@ object Api {
         java.text.SimpleDateFormat("dd/MM/yyyy", java.util.Locale.FRANCE).format(java.util.Date(ms))
     } catch (e: Exception) { "" }
 
+    private fun quickHealthGet(url: String, headers: Map<String, String> = emptyMap()): Pair<Int, String> {
+        val b = Request.Builder().url(url).header("User-Agent", Config.USER_AGENT)
+        headers.forEach { (k, v) -> b.header(k, v) }
+        return healthClient.newCall(b.build()).execute().use { resp ->
+            Pair(resp.code, resp.body?.string() ?: "")
+        }
+    }
+
     suspend fun playlistHealth(pl: Playlist): Pair<String, String> = withContext(Dispatchers.IO) {
         try {
             when (pl.type) {
                 "m3u" -> {
-                    val cats = m3uCategories(pl, "live")
-                    if (cats.size <= 1) Pair(PlaylistHealth.DOWN, "Liste vide ou inaccessible")
-                    else Pair(PlaylistHealth.OK, "")
+                    val target = pl.m3uUrl.ifBlank { pl.serverUrl }
+                    if (target.isBlank()) return@withContext Pair(PlaylistHealth.DOWN, "URL M3U vide")
+                    val (code, body) = quickHealthGet(target)
+                    if (code !in 200..299 || body.isBlank() || (!body.contains("#EXTM3U", true) && !body.contains("#EXTINF", true))) {
+                        Pair(PlaylistHealth.DOWN, "Liste vide ou inaccessible (HTTP $code)")
+                    } else {
+                        Pair(PlaylistHealth.OK, "")
+                    }
                 }
                 "stalker" -> {
-                    val portal = ensureStalker(pl)
-                    if (portal == null) {
-                        Pair(PlaylistHealth.DOWN, "Portail inaccessible")
+                    val base = pl.serverUrl.trim().trimEnd(chr47())
+                    if (base.isBlank()) return@withContext Pair(PlaylistHealth.DOWN, "Portail vide")
+                    val mac = pl.mac.trim()
+                    val sn = pl.stalkerSn.ifBlank { if (mac.isNotBlank()) stbSerial(pl) else "" }
+                    val hdrs = mapOf(
+                        "User-Agent" to STB_UA,
+                        "X-User-Agent" to "Model: MAG250; Link: WiFi",
+                        "Cookie" to "mac=$mac; serial=$sn; stb_lang=en; timezone=Europe/Paris",
+                        "Referer" to "$base/c/"
+                    )
+                    val probeUrl = "$base/portal.php?type=stb&action=handshake&JsHttpRequest=1-xml&token="
+                    val (code, body) = try {
+                        quickHealthGet(probeUrl, hdrs)
+                    } catch (e: Exception) {
+                        quickHealthGet("$base/stalker_portal/server/load.php?type=stb&action=handshake&JsHttpRequest=1-xml&token=", hdrs)
+                    }
+                    if (code !in 200..299 || body.isBlank()) {
+                        Pair(PlaylistHealth.DOWN, "Portail inaccessible (HTTP $code)")
                     } else {
-                        val expMs = stalkerAccountInfo(pl, portal)
-                        val cats = stalkerCategories(pl, "live")
-                        val now = System.currentTimeMillis()
-                        val date = if (expMs != null && expMs > 0L) frDate(expMs) else ""
-                        when {
-                            expMs != null && expMs in 1 until now ->
-                                Pair(PlaylistHealth.EXPIRED, if (date.isBlank()) "Confirmé par le fournisseur" else "Fin : " + date)
-                            cats.size <= 1 ->
-                                Pair(PlaylistHealth.DOWN, "Catalogue vide ou portail bloqué")
-                            else ->
-                                Pair(PlaylistHealth.OK, if (date.isBlank()) "" else "Jusqu au " + date)
+                        val tok = try { JSONObject(body).optJSONObject("js")?.optString("token") ?: "" } catch (_: Exception) { "" }
+                        if (tok.isNotBlank()) {
+                            Pair(PlaylistHealth.OK, "")
+                        } else {
+                            Pair(PlaylistHealth.DOWN, "Portail injoignable ou MAC refusée")
                         }
                     }
                 }
                 else -> {
                     val url = pl.serverUrl.trimEnd(chr47()) + "/player_api.php?username=" + enc(pl.username) + "&password=" + enc(pl.password)
-                    val obj = httpObject(url)
-                    val info = obj.optJSONObject("user_info")
-                    if (info == null) Pair(PlaylistHealth.DOWN, "Serveur injoignable")
-                    else {
-                        val auth = info.optInt("auth", -1)
-                        val st = info.optString("status", "").trim()
-                        val expMs = (info.optString("exp_date", "").toLongOrNull() ?: 0L) * 1000L
-                        val date = if (expMs > 0L) frDate(expMs) else ""
-                        when {
-                            st.equals("Expired", true) -> Pair(PlaylistHealth.EXPIRED, if (date.isBlank()) "Confirmé par le fournisseur" else "Fin : " + date)
-                            expMs > 0L && expMs < System.currentTimeMillis() -> Pair(PlaylistHealth.EXPIRED, "Fin : " + date)
-                            st.equals("Banned", true) || st.equals("Disabled", true) || st.equals("Inactive", true) ->
-                                Pair(PlaylistHealth.INACTIVE, "Confirmé par le fournisseur")
-                            auth == 1 || st.equals("Active", true) -> Pair(PlaylistHealth.OK, if (date.isBlank()) "" else "Jusqu au " + date)
-                            else -> Pair(PlaylistHealth.UNKNOWN, "Statut non confirmé par le fournisseur")
+                    val (code, body) = quickHealthGet(url)
+                    if (code !in 200..299 || body.isBlank()) {
+                        Pair(PlaylistHealth.DOWN, "Serveur injoignable (HTTP $code)")
+                    } else {
+                        val obj = try { JSONObject(body) } catch (_: Exception) { JSONObject() }
+                        val info = obj.optJSONObject("user_info")
+                        if (info == null) Pair(PlaylistHealth.DOWN, "Serveur injoignable")
+                        else {
+                            val auth = info.optInt("auth", -1)
+                            val st = info.optString("status", "").trim()
+                            val expMs = (info.optString("exp_date", "").toLongOrNull() ?: 0L) * 1000L
+                            val date = if (expMs > 0L) frDate(expMs) else ""
+                            when {
+                                st.equals("Expired", true) -> Pair(PlaylistHealth.EXPIRED, if (date.isBlank()) "Confirmé par le fournisseur" else "Fin : " + date)
+                                expMs > 0L && expMs < System.currentTimeMillis() -> Pair(PlaylistHealth.EXPIRED, "Fin : " + date)
+                                st.equals("Banned", true) || st.equals("Disabled", true) || st.equals("Inactive", true) ->
+                                    Pair(PlaylistHealth.INACTIVE, "Confirmé par le fournisseur")
+                                auth == 1 || st.equals("Active", true) -> Pair(PlaylistHealth.OK, if (date.isBlank()) "" else "Jusqu au " + date)
+                                else -> Pair(PlaylistHealth.UNKNOWN, "Statut non confirmé par le fournisseur")
+                            }
                         }
                     }
                 }
