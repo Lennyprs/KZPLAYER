@@ -4,10 +4,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.Dispatcher
@@ -21,7 +18,6 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
-import java.net.URLDecoder
 import java.net.URLEncoder
 import java.net.UnknownHostException
 import java.security.SecureRandom
@@ -38,17 +34,8 @@ import javax.net.ssl.X509TrustManager
 
 object Api {
 
-    // Fallback proxy Cloudflare (v144). Charge par KzApp au demarrage depuis
-    // les SharedPreferences ("kz_config.cf_proxy_url"), avec Config.CF_PROXY_URL_DEFAULT
-    // comme secours. Utilise par callText quand script.google.com est bloque cote DNS.
     @Volatile var cfProxyBase: String = Config.CF_PROXY_URL_DEFAULT
 
-    // Cookies en memoire : indispensables pour passer la protection anti-bot du free host.
-    // v420 : ConcurrentHashMap protege la MAP, pas les ArrayList stockees dedans.
-    // Plusieurs reponses (logos/fiche/EPG/catalogue) pouvaient faire removeAll/add
-    // en parallele -> IndexOutOfBoundsException dans le thread reseau OkHttp.
-    // Verrou commun a TOUS les acces, y compris le cookie du defi JS. Aucun appel
-    // reseau sous ce verrou : on serialise seulement la copie/mutation en memoire.
     private val cookieStore = ConcurrentHashMap<String, MutableList<Cookie>>()
     private val cookieLock = Any()
     private val cookieJar = object : CookieJar {
@@ -60,28 +47,19 @@ object Api {
         }
         override fun loadForRequest(url: HttpUrl): List<Cookie> =
             synchronized(cookieLock) {
-                // Snapshot independant : OkHttp ne recoit jamais la liste mutable.
                 cookieStore[url.host]?.toList() ?: emptyList()
             }
     }
 
     private val client: OkHttpClient = buildLenientClient()
 
-    /** Client OkHttp permissif reutilise par Coil pour charger logos/affiches. */
     fun imageClient(): OkHttpClient = client
 
-    // v151 : purge le pool de connexions OkHttp pour que le prochain appel force une
-    // nouvelle resolution DNS. Appele par DnsPref.set() quand l'utilisateur change de DNS,
-    // ainsi le changement est immediat sans redemarrer l'app ni cliquer sur Recharger.
     fun evictConnections() {
         try { client.connectionPool.evictAll() } catch (_: Exception) {}
         try { DohDns.clearCache() } catch (_: Exception) {}
     }
 
-    // Stalker renvoie souvent un logo RELATIF ("123.png" ou "/misc/logos/123.png") que
-    // Coil ne peut pas charger -> icone par defaut. On reconstruit une URL absolue a partir
-    // du portail. Les URL deja completes (Xtream/M3U) sont laissees telles quelles.
-    // 100% additif (affichage uniquement) : n'impacte ni les flux, ni create_link, ni l'EPG.
     private fun absLogo(portal: String, raw: String): String {
         val s = raw.trim()
         if (s.isBlank()) return ""
@@ -95,7 +73,6 @@ object Api {
             else "$base/stalker_portal/misc/logos/320/$s"
     }
 
-    // Date d'ajout Stalker (pour le tri "Recents"). Accepte un epoch ou "yyyy-MM-dd HH:mm:ss".
     private fun parseStalkerAdded(o: JSONObject): Long {
         val raw = o.optString("added").ifBlank { o.optString("date_add") }.trim()
         if (raw.isBlank()) return 0L
@@ -105,7 +82,6 @@ object Api {
         } catch (e: Exception) { 0L }
     }
 
-    // Categories masquees imposees par le panel (champ JSON "hidden_categories": ["Adultes", ...]).
     private fun parseHidden(p: JSONObject): List<String> {
         val arr = p.optJSONArray("hidden_categories") ?: return emptyList()
         val out = ArrayList<String>()
@@ -113,9 +89,6 @@ object Api {
         return out
     }
 
-    // Liste blanche des categories a AFFICHER imposee par le panel, PAR SECTION.
-    // Format attendu : "shown_categories": { "live": [...], "movie": [...], "series": [...] }.
-    // Vide = aucune restriction (tout est affiche).
     private fun parseShownMap(p: JSONObject): Map<String, List<String>> {
         val obj = p.optJSONObject("shown_categories") ?: return emptyMap()
         val out = HashMap<String, List<String>>()
@@ -128,10 +101,6 @@ object Api {
         return out
     }
 
-    // Beaucoup d'hebergeurs gratuits (0hi.me, etc.) servent une chaine de
-    // certificat SSL incomplete -> Android refuse avec "Trust anchor for
-    // certification path not found". On accepte donc tous les certificats : il
-    // s'agit de ton propre serveur et aucune donnee sensible n'y transite.
     private fun buildLenientClient(): OkHttpClient {
         return try {
             val trustAll = object : X509TrustManager {
@@ -146,7 +115,6 @@ object Api {
                 .hostnameVerifier(HostnameVerifier { _, _ -> true })
                 .dispatcher(Dispatcher().apply { maxRequestsPerHost = 10; maxRequests = 64 })
                 .cookieJar(cookieJar)
-                // v149 : DNS-over-HTTPS (mode SYSTEM par defaut -> DNS Android natif inchange).
                 .dns(DohDns)
                 .followRedirects(true)
                 .protocols(listOf(Protocol.HTTP_1_1))
@@ -165,8 +133,6 @@ object Api {
     }
 
     private val JSON = "application/json; charset=utf-8".toMediaType()
-
-    // UA navigateur : certains free hosts (WAF openresty) rejettent les requetes non-navigateur (HTTP 400).
     private const val BROWSER_UA =
         "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
 
@@ -178,7 +144,6 @@ object Api {
         val httpCode: Int = 0,
         val raw: String = ""
     )
-
 
     data class LicenseResult(
         val ok: Boolean,
@@ -215,7 +180,9 @@ object Api {
                     stalkerPrehash = p.optString("prehash", p.optString("stalker_prehash")),
                     stalkerApiSignature = p.optString("api_signature", p.optString("stalker_api_signature")),
                     stalkerImageVersion = p.optString("image_version", p.optString("stalker_image_version")),
-                    stalkerVer = p.optString("ver", p.optString("stalker_ver")), hiddenCategories = parseHidden(p), shownByKind = parseShownMap(p)
+                    stalkerVer = p.optString("ver", p.optString("stalker_ver")),
+                    hiddenCategories = parseHidden(p),
+                    shownByKind = parseShownMap(p)
                 ))
             )
         }
@@ -224,7 +191,6 @@ object Api {
 
     private fun enc(s: String): String = URLEncoder.encode(s, "UTF-8")
 
-    // Nettoie une server_url qui contiendrait deja un chemin colle par erreur.
     fun cleanBase(raw: String): String {
         var s = raw.trim().trimEnd('/')
         val cut = Regex("(?i)(/live/|/movie/|/series/|/player_api\\.php|/get\\.php|/c(?:/|$)|/stalker_portal/).*$")
@@ -245,12 +211,7 @@ object Api {
         return Pair(s, "")
     }
 
-    // Un lien M3U de type Xtream (get.php?...&type=m3u_plus) est en realite un serveur Xtream complet.
-    // On le convertit pour utiliser l'API Xtream (vraies categories, films, series, metadonnees).
     private fun normalizePlaylist(pl: Playlist): Playlist {
-        // v165 : pour un serveur Stalker, si le user a renseigne URL + MAC mais pas de SN,
-        // on genere automatiquement le SN cut (md5(MAC)[:13].upper) - le meme que SFVip / Titan.
-        // Ca active le profil MAG complet (avec api_signature=262) sans que l'user ait a le taper.
         if (pl.type == "stalker" && pl.mac.isNotBlank() && pl.stalkerSn.isBlank()) {
             val autoSn = md5Hex(pl.mac).uppercase().substring(0, 13)
             return pl.copy(stalkerSn = autoSn)
@@ -273,7 +234,6 @@ object Api {
         return pl.copy(type = "xtream", serverUrl = server, username = user, password = pass)
     }
 
-    // ---------- Protection anti-bot (challenge aes.js -> cookie __test) ----------
     private fun isChallenge(body: String): Boolean =
         body.contains("slowAES", true) ||
         (body.contains("toNumbers(", true) && body.contains("__test", true))
@@ -296,7 +256,6 @@ object Api {
         return sb.toString()
     }
 
-    // Resout le defi JavaScript du free host : decrypte AES-CBC puis stocke le cookie __test.
     private fun solveChallenge(url: HttpUrl, html: String): Boolean {
         return try {
             val nums = Regex("toNumbers\\(\"([0-9a-fA-F]+)\"\\)")
@@ -320,10 +279,6 @@ object Api {
         } catch (e: Exception) { false }
     }
 
-    // Execute la requete ; si le free host renvoie le defi JS, le resout puis reessaie.
-    // v144 : si l'host est script.google.com et qu'il y a un UnknownHostException
-    // (DNS bloque par la box du client) ou un IOException reseau, on bascule
-    // automatiquement sur le proxy Cloudflare (cfProxyBase) en POST JSON /api/kz.
     private fun callText(req0: Request): Pair<Int, String> {
         val host = req0.url.host
         val req = req0.newBuilder()
@@ -345,16 +300,12 @@ object Api {
         } catch (e: UnknownHostException) {
             callViaCfProxy(req0) ?: throw e
         } catch (e: IOException) {
-            // Autres erreurs reseau bas niveau (connexion refusee, timeout DNS...).
-            // On tente le fallback SEULEMENT pour l'host Apps Script.
             if (host.endsWith("script.google.com", ignoreCase = true)) {
                 callViaCfProxy(req0) ?: throw e
             } else throw e
         }
     }
 
-    // Rejoue la requete Apps Script en POST JSON sur le proxy Cloudflare (fallback DNS).
-    // Retourne null si le proxy n'est pas configure ou n'a pas une base URL exploitable.
     private fun callViaCfProxy(req0: Request): Pair<Int, String>? {
         val base = cfProxyBase.trim().trimEnd('/')
         if (base.isBlank()) return null
@@ -391,11 +342,6 @@ object Api {
     private fun httpObject(url: String): JSONObject =
         try { JSONObject(httpText(url)) } catch (e: Exception) { JSONObject() }
 
-    // Verification de licence avec re-essais internes : Apps Script renvoie parfois
-    // une reponse vide/HTML au cold start ou en cas de pic (-> ok=false a tort). On
-    // fait donc jusqu'a 3 tentatives (0 / 700 ms / 1500 ms) avant de rendre le
-    // resultat. Cela supprime la plupart des faux "licence en attente d'activation" /
-    // "licence inactive" quand la licence est bel et bien activee cote panel.
     suspend fun checkLicense(deviceId: String, deviceCode: String, deviceName: String, appVersion: String): LicenseResult {
         var last: LicenseResult? = null
         val delays = longArrayOf(0L, 700L, 1500L)
@@ -440,7 +386,6 @@ object Api {
             )
         }
 
-    // V93 : remise d'une playlist par code, POST seulement ; identifiant de demande durable pour le rejeu.
     suspend fun redeemActiveCode(deviceId:String, license:String, code:String, requestId:String):List<Playlist> = withContext(Dispatchers.IO) {
         val payload=FormBody.Builder().add("action","activeCodeRedeem").add("device_id",deviceId).add("license",license).add("code",code).add("request_id",requestId).build()
         val (status,text)=callText(Request.Builder().url(Config.LOGIN_URL).post(payload).header("Accept","application/json").build())
@@ -451,29 +396,17 @@ object Api {
         playlists
     }
 
-    // ---------------- MISE A JOUR (GitHub Releases) ----------------
-    // Source prioritaire : l'API publique GitHub Releases du depot KZ Player. Le workflow
-    // GitHub Actions tague chaque build "v{run_number}" et attache l'APK signe -> on
-    // recupere ainsi la derniere version en une seule requete rapide, sans dependre du
-    // panel Apps Script (qui pouvait mettre 20-30 s a repondre au cold start, donnant
-    // l'impression que le bouton "Mise a jour" bloque).
-    //
-    // - Timeout global strict (6 s) : le bouton repond TOUJOURS vite.
-    // - Compare le "v{N}" du tag au versionCode installe (fourni par SettingsActivity).
-    // - Fallback best-effort sur le backend Apps Script si GitHub echoue.
     private const val GITHUB_RELEASES_URL =
         "https://api.github.com/repos/Lennyprs/KZPLAYER/releases/latest"
 
     suspend fun checkForUpdate(license: String, currentVersion: String, currentVersionCode: Int = 0): UpdateInfo = withContext(Dispatchers.IO) {
         if (BuildConfig.BRAND_ID.isNotBlank()) return@withContext BrandIdentity.check(currentVersion, currentVersionCode)
-        // 1) Essaye GitHub Releases avec un timeout court : reponse rapide garantie.
         val gh = kotlinx.coroutines.withTimeoutOrNull(6000L) {
             try { queryGithubRelease(currentVersion, currentVersionCode) } catch (e: Exception) { null }
         }
         if (gh != null && (gh.hasUpdate || gh.downloadUrl.isNotBlank() || gh.latestVersion.isNotBlank())) {
             return@withContext gh
         }
-        // 2) Fallback best-effort : ancien chemin (Apps Script), avec timeout global.
         val backend = kotlinx.coroutines.withTimeoutOrNull(8000L) {
             val actions = listOf("getUpdate", "checkUpdate", "latestVersion")
             for (action in actions) {
@@ -488,9 +421,6 @@ object Api {
             downloadUrl = "", notes = "", message = "")
     }
 
-    // Interroge directement l'API GitHub Releases (public, pas d'auth requise). On
-    // fabrique un client OkHttp dedie avec timeouts courts pour ne JAMAIS bloquer
-    // l'UI si l'endpoint est lent.
     private fun queryGithubRelease(currentVersion: String, currentVersionCode: Int): UpdateInfo {
         val quick = OkHttpClient.Builder()
             .connectTimeout(4, TimeUnit.SECONDS)
@@ -504,11 +434,10 @@ object Api {
             .build()
         val body = quick.newCall(req).execute().use { it.body?.string() ?: "" }
         val obj = try { JSONObject(body) } catch (e: Exception) { return emptyUpdate(currentVersion) }
-        val tag = obj.optString("tag_name").ifBlank { obj.optString("name") } // ex "v135"
+        val tag = obj.optString("tag_name").ifBlank { obj.optString("name") }
         val releaseName = obj.optString("name")
         val notes = obj.optString("body")
         val htmlUrl = obj.optString("html_url")
-        // Trouve l'asset APK (fichier .apk).
         val assets = obj.optJSONArray("assets")
         var apkUrl = ""
         if (assets != null) {
@@ -521,12 +450,11 @@ object Api {
                 }
             }
         }
-        // Compare la version : le tag est de la forme "v{run_number}" == versionCode.
         val tagNum = tag.trimStart('v', 'V').toIntOrNull() ?: 0
         val has = when {
             apkUrl.isBlank() -> false
             currentVersionCode > 0 && tagNum > 0 -> tagNum > currentVersionCode
-            else -> tag.isNotBlank() // fallback : offre le telechargement si on ne peut pas comparer
+            else -> tag.isNotBlank()
         }
         return UpdateInfo(
             ok = true,
@@ -573,8 +501,6 @@ object Api {
         )
     }
 
-    // Envoie au backend la liste des categories d'un serveur (l'app sait les recuperer pour tous
-    // les types, y compris Stalker). Le panel les affiche ensuite en cases a cocher. Best-effort.
     suspend fun reportCategories(license: String, playlistId: String, kind: String, names: List<String>) = withContext(Dispatchers.IO) {
         try {
             if (license.isBlank() || playlistId.isBlank() || names.isEmpty()) return@withContext
@@ -592,8 +518,6 @@ object Api {
         Unit
     }
 
-    // Enregistre la liste blanche "a afficher" d'une section cote backend (comme le panel),
-    // pour que app et panel restent synchronises. Best-effort.
     suspend fun setShown(license: String, playlistId: String, kind: String, names: List<String>) = withContext(Dispatchers.IO) {
         try {
             if (license.isBlank() || playlistId.isBlank()) return@withContext
@@ -611,11 +535,6 @@ object Api {
         Unit
     }
 
-    // ---------------- v391 : listes ajoutees a la main + etat de sante ----------------
-
-    // Enregistre sur le panel une liste ajoutee a la main depuis l application, afin
-    // qu elle apparaisse aussi cote panel utilisateur. Best-effort : plusieurs noms
-    // d action sont essayes, l app fonctionne meme si le backend ne les connait pas.
     suspend fun addPlaylistRemote(license: String, pl: Playlist): Boolean = withContext(Dispatchers.IO) {
         var done = false
         for (action in listOf("clientPlAdd", "addPlaylist", "clientAddPlaylist")) {
@@ -646,7 +565,6 @@ object Api {
         done
     }
 
-    // Signale au panel qu une liste est expiree ou ne repond plus. Best-effort.
     suspend fun reportPlaylistStatus(license: String, playlistId: String, status: String, message: String) = withContext(Dispatchers.IO) {
         try {
             if (license.isBlank() || playlistId.isBlank()) return@withContext
@@ -670,20 +588,18 @@ object Api {
         java.text.SimpleDateFormat("dd/MM/yyyy", java.util.Locale.FRANCE).format(java.util.Date(ms))
     } catch (e: Exception) { "" }
 
-    // v416 : ne declare JAMAIS une liste expiree/inactive sur une simple erreur reseau.
-    // Seuls le statut explicite du fournisseur ou une date depassee peuvent le confirmer.
     suspend fun playlistHealth(pl: Playlist): Pair<String, String> = withContext(Dispatchers.IO) {
         try {
             when (pl.type) {
                 "m3u" -> {
                     val cats = m3uCategories(pl, "live")
-                    if (cats.isEmpty()) Pair(PlaylistHealth.UNKNOWN, "Vérification temporairement impossible")
+                    if (cats.size <= 1) Pair(PlaylistHealth.DOWN, "Liste vide ou inaccessible")
                     else Pair(PlaylistHealth.OK, "")
                 }
                 "stalker" -> {
                     val portal = ensureStalker(pl)
                     if (portal == null) {
-                        Pair(PlaylistHealth.UNKNOWN, "Portail temporairement indisponible")
+                        Pair(PlaylistHealth.DOWN, "Portail inaccessible")
                     } else {
                         val expMs = stalkerAccountInfo(pl, portal)
                         val cats = stalkerCategories(pl, "live")
@@ -692,8 +608,8 @@ object Api {
                         when {
                             expMs != null && expMs in 1 until now ->
                                 Pair(PlaylistHealth.EXPIRED, if (date.isBlank()) "Confirmé par le fournisseur" else "Fin : " + date)
-                            cats.isEmpty() ->
-                                Pair(PlaylistHealth.UNKNOWN, "Vérification temporairement impossible")
+                            cats.size <= 1 ->
+                                Pair(PlaylistHealth.DOWN, "Catalogue vide ou portail bloqué")
                             else ->
                                 Pair(PlaylistHealth.OK, if (date.isBlank()) "" else "Jusqu au " + date)
                         }
@@ -703,7 +619,7 @@ object Api {
                     val url = pl.serverUrl.trimEnd(chr47()) + "/player_api.php?username=" + enc(pl.username) + "&password=" + enc(pl.password)
                     val obj = httpObject(url)
                     val info = obj.optJSONObject("user_info")
-                    if (info == null) Pair(PlaylistHealth.UNKNOWN, "Serveur temporairement injoignable")
+                    if (info == null) Pair(PlaylistHealth.DOWN, "Serveur injoignable")
                     else {
                         val auth = info.optInt("auth", -1)
                         val st = info.optString("status", "").trim()
@@ -721,13 +637,12 @@ object Api {
                 }
             }
         } catch (e: Exception) {
-            Pair(PlaylistHealth.UNKNOWN, "Erreur réseau temporaire")
+            Pair(PlaylistHealth.DOWN, "Erreur réseau / portail inaccessible")
         }
     }
 
     private fun chr47(): Char = 47.toChar()
 
-    // ---------------- LOGIN (ton panel) ----------------
     suspend fun login(username: String, password: String, deviceId: String): LoginResult =
         withContext(Dispatchers.IO) {
             val payload = FormBody.Builder()
@@ -776,7 +691,9 @@ object Api {
                             stalkerPrehash = p.optString("prehash", p.optString("stalker_prehash")),
                             stalkerApiSignature = p.optString("api_signature", p.optString("stalker_api_signature")),
                             stalkerImageVersion = p.optString("image_version", p.optString("stalker_image_version")),
-                            stalkerVer = p.optString("ver", p.optString("stalker_ver")), hiddenCategories = parseHidden(p), shownByKind = parseShownMap(p)
+                            stalkerVer = p.optString("ver", p.optString("stalker_ver")),
+                            hiddenCategories = parseHidden(p),
+                            shownByKind = parseShownMap(p)
                         ))
                     )
                 }
@@ -906,10 +823,6 @@ object Api {
         out
     }
 
-
-
-    // Resume (synopsis) de la SERIE entiere pour Xtream : lu dans le bloc "info" de
-    // get_series_info. 100% additif : renvoie "" en cas d'absence ou d'erreur.
     suspend fun xtreamSeriesPlot(pl: Playlist, seriesId: String): String = withContext(Dispatchers.IO) {
         if (seriesId.isBlank()) return@withContext ""
         val obj = try { httpObject(xtreamApi(pl, "get_series_info", "&series_id=${enc(seriesId)}")) } catch (e: Exception) { return@withContext "" }
@@ -921,7 +834,6 @@ object Api {
         decodeXtreamText(raw).trim()
     }
 
-    /** Nettoie un resume : gere un eventuel Base64 et rejette le charabia. */
     fun cleanPlot(raw: String): String = decodeXtreamText(raw)
 
     private fun looksReadable(s: String): Boolean {
@@ -937,23 +849,16 @@ object Api {
     private fun decodeXtreamText(raw: String): String {
         val t = raw.trim()
         if (t.isBlank()) return ""
-        // Deja lisible : ne surtout pas tenter de decoder (evite le charabia).
         if (looksReadable(t)) return t
-        // Tenter Base64 seulement si le texte en a vraiment la forme.
         if (t.length >= 8 && t.length % 4 == 0 && t.matches(Regex("^[A-Za-z0-9+/=]+\$"))) {
             try {
                 val decoded = String(android.util.Base64.decode(t, android.util.Base64.DEFAULT), Charsets.UTF_8).trim()
                 if (looksReadable(decoded)) return decoded
             } catch (e: Exception) {}
         }
-        // Ni lisible, ni Base64 valide : on n'affiche pas de charabia.
         return ""
     }
 
-    // Decodage dedie a l'EPG Xtream : les titres/descriptions sont souvent en Base64.
-    // On decode quand c'est possible ET lisible, sinon on renvoie le texte tel quel.
-    // Contrairement a decodeXtreamText (resumes de series), on ne renvoie JAMAIS vide,
-    // sinon les entrees EPG disparaissent completement.
     private fun decodeEpgText(raw: String): String {
         val t = raw.trim()
         if (t.isBlank()) return ""
@@ -990,12 +895,9 @@ object Api {
         out
     }
 
-    // Cache EPG : clé → (timestamp fetch, données). Expiration 60 min.
-    // Utilisé par xtreamFullEpg, stalkerShortEpg et xtreamShortEpg pour éviter
-    // de relancer des requêtes réseau à chaque bind de cellule RecyclerView.
     private data class EpgCacheEntry(val fetchedAt: Long, val data: List<EpgEntry>)
     private val epgCache = ConcurrentHashMap<String, EpgCacheEntry>()
-    private val EPG_CACHE_TTL_MS = 60L * 60L * 1000L // 60 minutes
+    private val EPG_CACHE_TTL_MS = 60L * 60L * 1000L
 
     private fun epgCacheGet(key: String): List<EpgEntry>? {
         val e = epgCache[key] ?: return null
@@ -1005,7 +907,6 @@ object Api {
     private fun epgCachePut(key: String, data: List<EpgEntry>) {
         epgCache[key] = EpgCacheEntry(System.currentTimeMillis(), data)
     }
-    /** Vide le cache EPG (appelé lors du changement de liste ou du rafraîchissement manuel). */
     fun clearEpgCache() { epgCache.clear() }
 
     private fun fmtClock(ms: Long): String {
@@ -1015,7 +916,6 @@ object Api {
         } catch (e: Exception) { "" }
     }
 
-    // EPG complet d'une chaine Xtream (get_simple_data_table) : horaires HH:mm + programme en cours.
     suspend fun xtreamFullEpg(pl: Playlist, streamId: String): List<EpgEntry> = withContext(Dispatchers.IO) {
         if (streamId.isBlank()) return@withContext emptyList()
         val key = pl.id + ":" + streamId
@@ -1045,9 +945,6 @@ object Api {
         result
     }
 
-    // EPG Stalker/MAG : la plupart des portails exposent le guide via
-    // type=itv&action=get_short_epg&ch_id=<id de la chaine>. On reutilise le meme
-    // EpgEntry que pour Xtream pour que l'affichage de l'apercu soit identique.
     suspend fun stalkerShortEpg(pl: Playlist, chId: String): List<EpgEntry> = withContext(Dispatchers.IO) {
         if (chId.isBlank()) return@withContext emptyList()
         val key = "stalker:" + pl.id + ":" + chId
@@ -1071,7 +968,6 @@ object Api {
                 val desc = o.optString("descr").ifBlank { o.optString("description") }
                 val startTs = (o.optString("start_timestamp").toLongOrNull() ?: 0L) * 1000L
                 val stopTs = (o.optString("stop_timestamp").toLongOrNull() ?: 0L) * 1000L
-                // t_time / t_time_to sont deja formates HH:mm par le portail quand presents.
                 val tStart = o.optString("t_time")
                 val tEnd = o.optString("t_time_to")
                 val time = when {
@@ -1105,8 +1001,6 @@ object Api {
     }
 
     // ---------------- STALKER / MAG PORTAL ----------------
-    // Emule un boitier MAG (handshake -> token -> listes -> create_link).
-    // v6.22.4 (MegaMac) : User-Agent firmware MAG200 officiel, identique sur toutes les requetes
     const val STB_UA =
         "Mozilla/5.0 (QtEmbedded; U; Linux; C) AppleWebKit/533.3 (KHTML, like Gecko) MAG200 stbapp ver: 2 rev: 250 Safari/533.3"
 
@@ -1118,16 +1012,12 @@ object Api {
     )
     private var currentStbProfile: StbProfile = STB_PROFILES[0]
 
-    // v355 : mode compatibilite pour les portails MAG250 "stricts" (releve HTTP reel).
-    // Il n est JAMAIS actif au premier essai : on ne l active qu apres un echec complet
-    // du mode historique, et on le memorise ensuite serveur par serveur. Les serveurs
-    // qui fonctionnent aujourd hui reussissent au premier passage et ne passent jamais ici.
     private var stbCompat = false
     private val stbCompatServers = HashSet<String>()
+    private val portalProfileByServer = ConcurrentHashMap<String, StbProfile>()
 
     private fun stbKey(serverUrl: String): String = serverUrl.trim().trimEnd('/')
 
-    // En-tetes supplementaires envoyes par les vrais boitiers MAG sur ces portails.
     private fun stbCompatExtras(pl: Playlist): Map<String, String> {
         if (!stbCompat) return emptyMap()
         val sn = pl.stalkerSn.ifBlank { stbSerial(pl) }
@@ -1210,7 +1100,7 @@ object Api {
                         val owner=portalOwner(pl);portalStates.remove(owner);portalHeaders.remove(owner);portalCookieStores.remove(owner)
                         if(portalOwnerKey==owner){stalkerToken=null;stalkerBase=null}
                     }
-                    requestPage() // One authentication refresh only; never retry 429.
+                    requestPage()
                 }
                 if(cont.isActive)cont.resumeWith(Result.success(text))
             }catch(e:Exception){
@@ -1221,7 +1111,6 @@ object Api {
     }
     internal fun searchChallenge(url:HttpUrl,prefix:String):Boolean = isChallenge(prefix)&&solveChallenge(url,prefix)
 
-    // Dernier diagnostic de resolution de flux (affiche dans le lecteur en cas d'echec).
     var lastStreamLog: String = ""
     var lastStalkerLog: String = ""
 
@@ -1233,17 +1122,11 @@ object Api {
         java.security.MessageDigest.getInstance("SHA-256").digest(s.toByteArray())
             .joinToString("") { "%02x".format(it) }
 
-    // Identite "boitier MAG" derivee du MAC (stable). Beaucoup de portails refusent
-    // l'acces au flux (et coupent -> HTTP 444) si sn / device_id / signature sont absents.
     private fun stbSerial(pl: Playlist): String = md5Hex(pl.mac).uppercase().substring(0, 13)
     private fun stbDeviceId(pl: Playlist): String = sha256Hex(pl.mac.uppercase()).uppercase()
 
     var lastStalkerExpMs: Long = 0L
 
-    // v6.22.4 (MegaMac) : Gestion des cookies Stalker
-    // - Handshake (avant token) : mac + stb_lang=en + timezone=Europe/Paris (non encode)
-    // - Requetes courantes (dual-pass) : mac + serial + stb_lang + timezone + token={token};
-    // - Account info : identique mais sans point-virgule final apres le token
     private fun stbCookie(pl: Playlist, isAccountInfo: Boolean = false): String {
         val mac = pl.mac.trim()
         val sn = pl.stalkerSn.ifBlank { stbSerial(pl) }
@@ -1257,11 +1140,6 @@ object Api {
         }
     }
 
-    // v6.22.4 (MegaMac) : En-tetes MAG stricts
-    // - User-Agent MAG200 + X-User-Agent
-    // - Retrait de Accept: */* et Accept-Language sur tous les endpoints Stalker
-    // - X-Device-Id (SHA256 du MAC) reintroduit sur account_info UNIQUEMENT
-    // - Pragma / Cache-Control sur all_channels
     private fun buildStalkerHeaders(
         pl: Playlist,
         isAccountInfo: Boolean = false,
@@ -1317,7 +1195,6 @@ object Api {
                 if (requestHeaders["User-Agent"] == "IPTVSmartersPro") "Mozilla/5.0 (QtEmbedded; Linux)"
                 else requestHeaders["User-Agent"] ?: STB_UA
             )
-            // v6.22.4 : Pas d'en-tete Accept ni Accept-Language sur les requetes Stalker (REQ 01 a 11)
             return b
         }
 
@@ -1352,35 +1229,51 @@ object Api {
     }
 
     private fun stalkerHandshake(pl: Playlist): Boolean {
-        stbCompat = stbCompatServers.contains(stbKey(pl.serverUrl))
-        if (stalkerHandshakePass(pl)) return true
-        if (stbCompat) { stbCompat = false; return false }
+        val key = stbKey(pl.serverUrl)
+        stbCompat = stbCompatServers.contains(key)
+        val saved = portalProfileByServer[key]
+        val profiles = if (saved != null && !hasCustomStalkerProfile(pl)) {
+            listOf(saved) + STB_PROFILES.filter { it != saved }
+        } else {
+            STB_PROFILES
+        }
+
+        for (prof in profiles) {
+            if (!hasCustomStalkerProfile(pl)) currentStbProfile = prof
+            stalkerToken = null
+            stalkerBase = null
+            if (stalkerHandshakePass(pl)) {
+                portalProfileByServer[key] = currentStbProfile
+                return true
+            }
+        }
+
         stbCompat = true
-        stalkerToken = null
-        stalkerBase = null
-        if (stalkerHandshakePass(pl)) {
-            stbCompatServers.add(stbKey(pl.serverUrl))
-            return true
+        for (prof in profiles) {
+            if (!hasCustomStalkerProfile(pl)) currentStbProfile = prof
+            stalkerToken = null
+            stalkerBase = null
+            if (stalkerHandshakePass(pl)) {
+                stbCompatServers.add(key)
+                portalProfileByServer[key] = currentStbProfile
+                return true
+            }
         }
         stbCompat = false
         return false
     }
 
     private fun stalkerHandshakePass(pl: Playlist): Boolean {
-        if (!hasCustomStalkerProfile(pl)) currentStbProfile = STB_PROFILES[0]
         val tried = StringBuilder()
         val candidates = stalkerPortalCandidates(pl.serverUrl)
         for (portal in candidates) {
-            // v6.22.4 REQ 01 : URL figee firmware, sans prehash=0, token= vide
             val txt = stbCall(pl, portal, "type=stb&action=handshake&JsHttpRequest=1-xml&token=")
             val tok = try { JSONObject(txt).optJSONObject("js")?.optString("token") } catch (e: Exception) { null }
             tried.append("\n- ").append(portal).append(" -> ").append(if (!tok.isNullOrBlank()) "TOKEN OK" else txt.take(120))
             if (!tok.isNullOrBlank()) {
                 stalkerToken = tok
                 stalkerBase = portal
-                // v6.22.4 REQ 02 : Get Profile minimal
                 stalkerGetProfile(pl, portal)
-                // v6.22.4 REQ 03 : Account Info (phone expiration)
                 stalkerAccountInfo(pl, portal)
                 lastStalkerLog = "Stalker OK\nPortail: $portal\nProfil: ${currentStbProfile.model}\nMAC: ${pl.mac}\nSN: ${pl.stalkerSn.ifBlank { "auto" }}"
                 return true
@@ -1410,7 +1303,6 @@ object Api {
         return out.toList()
     }
 
-    // v6.22.4 REQ 03 : Account Info avec X-Device-Id (SHA256 du MAC) pour recuperer phone (expiration Unix)
     fun stalkerAccountInfo(pl: Playlist, portal: String): Long? {
         val q = "type=account_info&action=get_main_info&JsHttpRequest=1-xml"
         val txt = stbCall(pl, portal, q, isAccountInfo = true)
@@ -1438,8 +1330,6 @@ object Api {
         pl.stalkerImageVersion.isNotBlank() ||
         pl.stalkerVer.isNotBlank()
 
-    // v6.22.4 REQ 02 : Get Profile - mode minimal uniquement (sn + auth_second_step=1).
-    // Les 20 parametres MAG250 ("full") sont retires conformement a la specification MegaMac v6.22.4.
     private fun stalkerGetProfile(pl: Playlist, portal: String) {
         val sn = pl.stalkerSn.ifBlank { stbSerial(pl) }
         val q = "type=stb&action=get_profile&JsHttpRequest=1-xml&sn=$sn&auth_second_step=1"
@@ -1470,29 +1360,48 @@ object Api {
     }
 
     suspend fun stalkerCategories(pl: Playlist, kind: String): List<Category> = withContext(Dispatchers.IO) {
-        val portal = ensureStalker(pl) ?: return@withContext listOf(Category("__all__", "Tout"))
         val type = when (kind) { "movie" -> "vod"; "series" -> "series"; else -> "itv" }
         val action = if (type == "itv") "get_genres" else "get_categories"
-        var txt = stbCall(pl, portal, "type=$type&action=$action&JsHttpRequest=1-xml")
-        if (!txt.contains("\"js\"")) {
-            // Certains portails repondent mieux sans JsHttpRequest sur les listes.
-            txt = stbCall(pl, portal, "type=$type&action=$action")
-        }
-        val out = ArrayList<Category>()
-        out.add(Category("__all__", "Tout"))
-        try {
-            val js = JSONObject(txt).optJSONArray("js") ?: JSONArray()
-            for (i in 0 until js.length()) {
-                val o = js.optJSONObject(i) ?: continue
-                val id = o.optString("id")
-                if (id.isBlank() || id == "*" || id == "0") continue
-                out.add(Category(id, o.optString("title", o.optString("name"))))
+
+        fun fetchCats(portal: String): List<Category> {
+            var txt = stbCall(pl, portal, "type=$type&action=$action&JsHttpRequest=1-xml")
+            if (!txt.contains("\"js\"")) {
+                txt = stbCall(pl, portal, "type=$type&action=$action")
             }
-        } catch (e: Exception) {
-            lastStalkerLog = "Erreur parsing categories\nPortail: $portal\nAction: $type/$action\nReponse: ${txt.take(500)}"
+            val list = ArrayList<Category>()
+            list.add(Category("__all__", "Tout"))
+            try {
+                val js = JSONObject(txt).optJSONArray("js") ?: JSONArray()
+                for (i in 0 until js.length()) {
+                    val o = js.optJSONObject(i) ?: continue
+                    val id = o.optString("id")
+                    if (id.isBlank() || id == "*" || id == "0") continue
+                    list.add(Category(id, o.optString("title", o.optString("name"))))
+                }
+            } catch (e: Exception) {
+                lastStalkerLog = "Erreur parsing categories\nPortail: $portal\nAction: $type/$action\nReponse: ${txt.take(500)}"
+            }
+            return list
         }
+
+        var portal = ensureStalker(pl) ?: return@withContext listOf(Category("__all__", "Tout"))
+        var out = fetchCats(portal)
+
         if (out.size <= 1) {
-            lastStalkerLog = "Aucune categorie Stalker\nPortail: $portal\nAction: $type/$action\nMAC: ${pl.mac}\nSN: ${pl.stalkerSn.ifBlank { "auto" }}\nReponse: ${txt.take(700)}"
+            synchronized(this@Api) {
+                val owner = portalOwner(pl)
+                portalStates.remove(owner)
+                if (portalOwnerKey == owner) {
+                    stalkerToken = null
+                    stalkerBase = null
+                }
+            }
+            portal = ensureStalker(pl) ?: return@withContext out
+            out = fetchCats(portal)
+        }
+
+        if (out.size <= 1) {
+            lastStalkerLog = "Aucune categorie Stalker\nPortail: $portal\nAction: $type/$action\nMAC: ${pl.mac}\nSN: ${pl.stalkerSn.ifBlank { "auto" }}"
         } else {
             lastStalkerLog = "Categories OK: ${out.size - 1}\nPortail: $portal\nAction: $type/$action"
         }
@@ -1573,8 +1482,6 @@ object Api {
                     name = o.optString("name", o.optString("title")), added = parseStalkerAdded(o),
                     logo = absLogo(portal, o.optString("logo", o.optString("screenshot_uri"))),
                     kind = if (type == "itv") "live" else if (isSeries) "series" else "movie",
-                    // Pour le live Stalker on garde l'id de la chaine : il sert a recuperer l'EPG
-                    // (get_short_epg&ch_id=...). N'impacte pas films/series (ils utilisent cmd/seriesId).
                     streamId = if (type == "itv") o.optString("id").ifBlank { o.optString("ch_id") } else null,
                     cmd = o.optString("cmd"),
                     seriesId = if (isSeries) o.optString("id") else null,
@@ -1591,7 +1498,6 @@ object Api {
     }
 
     private fun fetchStalkerAllChannels(pl: Playlist, portal: String, sel: String): List<Item> {
-        // v6.22.4 REQ 04 : get_all_channels avec Pragma/Cache-Control no-cache
         val txt = stbCall(pl, portal, "type=itv&action=get_all_channels&JsHttpRequest=1-xml", isChannelList = true)
         val out = ArrayList<Item>()
         try {
@@ -1615,7 +1521,6 @@ object Api {
                     name = o.optString("name", o.optString("title")), added = parseStalkerAdded(o),
                     logo = absLogo(portal, o.optString("logo", o.optString("screenshot_uri"))),
                     kind = "live",
-                    // id de la chaine Stalker : utilise pour l'EPG (get_short_epg&ch_id=...).
                     streamId = o.optString("id").ifBlank { o.optString("ch_id") },
                     cmd = cmd,
                     description = o.optString("description"),
@@ -1633,7 +1538,6 @@ object Api {
         return out
     }
 
-    // Chargement rapide : 1re page affichee tout de suite, puis le reste en parallele (paquets de 6).
     suspend fun stalkerItemsPaged(
         pl: Playlist, kind: String, categoryId: String, maxPages: Int = 40,
         onBatch: suspend (List<Item>) -> Unit
@@ -1646,9 +1550,6 @@ object Api {
         var activePortal = portal
         var first = fetchStalkerPage(pl, activePortal, type, param, sel, 1)
 
-        // Auto-profil : certains portails acceptent handshake/categories avec un profil MAG,
-        // mais ne renvoient le contenu qu'avec un autre User-Agent/modele. Si une playlist a un
-        // SN/profil custom et que la liste est vide, on essaie automatiquement plusieurs MAG.
         if (first.first.isEmpty() && hasCustomStalkerProfile(pl)) {
             for (profile in STB_PROFILES) {
                 if (profile == currentStbProfile) continue
@@ -1684,9 +1585,6 @@ object Api {
             p = end + 1
         }
 
-        // Repli "Tout" : beaucoup de portails Stalker renvoient VIDE pour la categorie * (tout).
-        // Dans ce cas on parcourt chaque vraie categorie et on pagine, en streamant les resultats
-        // au fur et a mesure. Ainsi la categorie "Tout" fonctionne partout.
         if (emitted == 0 && sel == "*") {
             val cats = try { stalkerCategories(pl, kind) } catch (e: Exception) { emptyList() }
             for (c in cats) {
@@ -1700,49 +1598,31 @@ object Api {
     suspend fun stalkerLink(pl: Playlist, cmd: String, kind: String): String? = withContext(Dispatchers.IO) {
         val type = if (kind == "movie" || kind == "series") "vod" else "itv"
         var realCmd = cmd
-        var extra = ""
         val marker = cmd.indexOf('\u0001')
         if (marker >= 0) {
             realCmd = cmd.substring(0, marker)
-            extra = "&series=" + enc(cmd.substring(marker + 1))
         }
-        // OPTIMISATION ZAPPING LIVE : beaucoup de portails mettent deja l'URL reelle dans le cmd.
-        // Dans ce cas on evite totalement handshake/get_profile/create_link au clic sur une chaine.
-        // C'est plus rapide et ca evite aussi les URL malformees renvoyees par certains create_link.
         val directInCmd = cleanCmdUrl(realCmd, pl)
         val isLive = type == "itv"
         val isLocalhost = directInCmd.contains("localhost", true) || directInCmd.contains("127.0.0.1")
         val hasPlayToken = directInCmd.contains("play_token=", true)
-        // Stalker classiques : si le cmd contient une URL directe SANS play_token, on garde
-        // l'ancien mode rapide qui fonctionnait bien. Si un play_token est deja present, il peut
-        // expirer ou etre refuse (HTTP 458) : on repasse par create_link, mais apres avoir retire
-        // l'ancien token du cmd pour que le portail genere un lien propre.
         if (isLive && directInCmd.startsWith("http", true) && !isLocalhost && !hasPlayToken) {
-            lastStreamLog = "Mode : LIVE direct ultra-rapide (sans portail)\n" +
-                "cmd chaine : $realCmd\n" +
-                "URL jouee : $directInCmd"
+            lastStreamLog = "Mode : LIVE direct ultra-rapide (sans portail)\ncmd chaine : $realCmd\nURL jouee : $directInCmd"
             return@withContext directInCmd
         }
 
         val portal = ensureStalker(pl) ?: return@withContext null
         val cmdForCreateLink = if (isLive && hasPlayToken) stripLivePlayToken(realCmd) else realCmd
         val seriesVal = if (marker >= 0) enc(cmd.substring(marker + 1)) else ""
-        // v6.22.4 REQ 05 : create_link parametres complets (forced_storage, disable_ad, download, force_ch_link_check)
         val q = "type=$type&action=create_link&cmd=${enc(cmdForCreateLink)}&series=$seriesVal&forced_storage=0&disable_ad=0&download=0&force_ch_link_check=0&JsHttpRequest=1-xml"
         val txt = stbCall(pl, portal, q)
         val raw = try { JSONObject(txt).optJSONObject("js")?.optString("cmd") } catch (e: Exception) { null }
         val cleaned = if (raw.isNullOrBlank()) null else cleanCmdUrl(raw, pl)
         val repaired = if (cleaned.isNullOrBlank()) null else repairEmptyLiveStream(cleaned, directInCmd)
-        lastStreamLog = "Mode : create_link ($type)\n" +
-            "Portail : $portal\n" +
-            "cmd demande : $cmdForCreateLink\n" +
-            "reponse cmd : ${raw ?: "(vide)"}\n" +
-            "URL jouee : ${repaired ?: "(aucune)"}"
+        lastStreamLog = "Mode : create_link ($type)\nPortail : $portal\ncmd demande : $cmdForCreateLink\nreponse cmd : ${raw ?: "(vide)"}\nURL jouee : ${repaired ?: "(aucune)"}"
         repaired
     }
 
-    // v365 : ARCHIVE (replay) Stalker / Ministra avec le VRAI protocole du portail.
-    // 100% additif : aucun appel LIVE existant n est modifie.
     var lastArchiveStalkerLog: String = ""
 
     suspend fun stalkerArchiveLinks(
@@ -1759,7 +1639,6 @@ object Api {
             lastArchiveStalkerLog = "Portail Stalker injoignable."
             return@withContext out
         }
-        // A) liste reelle des enregistrements de la chaine, puis lien du bon enregistrement
         if (chId.isNotBlank()) {
             val q1 = "type=tv_archive&action=get_ordered_list&ch_id=" + enc(chId) +
                 "&size=200&p=1&JsHttpRequest=1-xml"
@@ -1779,7 +1658,6 @@ object Api {
                 }
             }
         }
-        // B) create_link direct en donnant la position demandee
         if (cmd.isNotBlank()) {
             val variants = ArrayList<String>()
             variants.add(
@@ -1809,7 +1687,6 @@ object Api {
 
     private fun nl1(): Char = 10.toChar()
 
-    // Choisit l enregistrement dont l heure de debut colle a celle demandee.
     private fun pickArchiveRecord(txt: String, startSec: Long): String? = try {
         val js = JSONObject(txt).optJSONObject("js")
         val arr = js?.optJSONArray("data")
@@ -1942,18 +1819,14 @@ object Api {
         return out
     }
 
-    // v6.22.4 (MegaMac) : Nettoyage renforce des URL cmd renvoyees par les portails
     private fun cleanCmdUrl(cmd: String, pl: Playlist? = null): String {
         var c = cmd.trim().replace("\\/", "/")
         if (c.startsWith("ffmpeg ", ignoreCase = true)) c = c.substring(7).trim()
         if (c.startsWith("auto ", ignoreCase = true)) c = c.substring(5).trim()
-
-        // 1) Relatif //domain/path
         if (c.startsWith("//")) {
             val scheme = if (pl?.serverUrl?.startsWith("https://", ignoreCase = true) == true) "https:" else "http:"
             c = scheme + c
         }
-        // 2) cas pvr://
         if (c.startsWith("pvr://", ignoreCase = true)) {
             val sub = c.indexOf("http", ignoreCase = true)
             if (sub >= 0) c = c.substring(sub).trim()
@@ -1973,7 +1846,6 @@ object Api {
         return c
     }
 
-    // v6.22.4 REQ 12 : tentative de conversion MAC vers identifiants Xtream (player_api.php?action=login&mac=...)
     suspend fun tryMacToXtream(pl: Playlist): Pair<String, String>? = withContext(Dispatchers.IO) {
         if (pl.mac.isBlank()) return@withContext null
         try {
@@ -2005,14 +1877,10 @@ object Api {
     }
 
     // ---------------- M3U ----------------
-    // Cache de la playlist M3U complete (classee live/movie/series) : telechargee une seule fois.
-    // v390 : User-Agent impose par la playlist (#EXTVLCOPT:http-user-agent / #EXTHTTP).
-    // Certains fournisseurs ne renvoient RIEN sans lui : la chaine ne demarrait jamais.
     val m3uUserAgents = java.util.Collections.synchronizedMap(HashMap<String, String>())
     private var m3uCacheKey: String? = null
     private var m3uCache: List<Item> = emptyList()
 
-    // Devine le type d'une entree M3U a partir du group-title et de l'URL.
     private fun classifyM3u(group: String, url: String): String {
         val g = group.lowercase()
         val u = url.lowercase()
@@ -2026,7 +1894,6 @@ object Api {
         }
     }
 
-    // Enleve SxxExx / "Saison x" / "Episode x" / 1x02 pour regrouper les episodes par serie.
     private fun cleanSeriesName(raw: String): String {
         var s = raw
         s = Regex("(?i)\\s*[sS]\\s*\\d{1,2}\\s*[eE]\\s*\\d{1,3}.*$").replace(s, "")
@@ -2037,7 +1904,6 @@ object Api {
         return s.trim().trim('-', '\u2013', '|', ':').trim().ifBlank { raw.trim() }
     }
 
-    // Telecharge (une seule fois) et classe toute la playlist M3U, avec repli sur plusieurs URL.
     private suspend fun m3uAll(pl: Playlist): List<Item> = withContext(Dispatchers.IO) {
         val key = pl.id + "|" + pl.m3uUrl + "|" + pl.serverUrl + "|" + pl.username
         if (m3uCacheKey == key && m3uCache.isNotEmpty()) return@withContext m3uCache
@@ -2065,7 +1931,6 @@ object Api {
         parsed
     }
 
-    // Categories M3U = les "group-title" rencontres pour ce type (live/movie/series).
     suspend fun m3uCategories(pl: Playlist, kind: String): List<Category> = withContext(Dispatchers.Default) {
         val all = m3uAll(pl)
         val groups = LinkedHashSet<String>()
@@ -2073,9 +1938,6 @@ object Api {
         val out = ArrayList<Category>()
         out.add(Category("__all__", "Tout"))
         if (groups.isEmpty()) {
-            // v390 : playlist sans group-title -> AUCUNE categorie ne s affichait.
-            // On fabrique les categories a partir du prefixe du nom (FR, BE, UK...)
-            // ou, a defaut, par lettre. Il y a donc toujours quelque chose a ouvrir.
             val prefixes = LinkedHashSet<String>()
             for (e in all) {
                 if (e.kind != kind) continue
@@ -2089,13 +1951,11 @@ object Api {
         out
     }
 
-    // Elements M3U filtres par type + categorie ; les series sont regroupees par nom.
     suspend fun m3uItems(pl: Playlist, kind: String, categoryId: String): List<Item> = withContext(Dispatchers.Default) {
         val all = m3uAll(pl)
         val matchCat = { it: Item ->
             categoryId == "__all__" ||
                 it.description == categoryId ||
-                // v390 : categories fabriquees a partir du prefixe du nom.
                 (categoryId.startsWith("__pfx__") &&
                     m3uPrefix(it.name) == categoryId.removePrefix("__pfx__"))
         }
@@ -2114,7 +1974,6 @@ object Api {
         }
     }
 
-    // Episodes d'une serie M3U (regroupes par nom de serie).
     suspend fun m3uSeriesExpanded(pl: Playlist, seriesName: String): List<Item> = withContext(Dispatchers.Default) {
         val all = m3uAll(pl)
         all.filter { it.kind == "series" && cleanSeriesName(it.name) == seriesName }
@@ -2122,12 +1981,6 @@ object Api {
             .map { it.copy(kind = "episode") }
     }
 
-    // v390 : PARSEUR M3U UNIVERSEL.
-    // Corrige les playlists qui ne donnaient rien du tout ou aucune categorie :
-    // - fins de ligne Windows et Mac (CRLF, CR seul) et marque BOM en debut de fichier
-    // - URL collee sur la meme ligne que #EXTINF
-    // - group-title sans guillemets, tvg-group, category
-    // - #EXTVLCOPT:http-user-agent et #EXTHTTP (User-Agent impose par le fournisseur)
     fun parseM3u(txt: String): List<Item> {
         val out = ArrayList<Item>()
         var name = ""
@@ -2177,8 +2030,6 @@ object Api {
         return out
     }
 
-    // v390 : prefixe de pays / groupe deduit du nom (|FR| ..., FR: ..., [FR] ...).
-    // Sert a fabriquer des categories quand la playlist n en fournit aucune.
     fun m3uPrefix(nom: String): String {
         val n = nom.trim()
         val m = Regex("^[\\[|(]?\\s*([A-Za-z]{2,12})\\s*[\\]|):.-]").find(n)
